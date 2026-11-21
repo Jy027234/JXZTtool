@@ -10,10 +10,15 @@ import threading
 import unittest
 from types import MappingProxyType
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from parsecore.config import OcrProviderSettings
-from parsecore.ocr import OcrConfigurationError, build_ocr_engine, is_ocr_provider_available
+from parsecore.ocr import (
+    OcrConfigurationError,
+    RapidOcrEngineAdapter,
+    build_ocr_engine,
+    is_ocr_provider_available,
+)
 
 
 class _FakeHttpResponse:
@@ -97,6 +102,34 @@ class OcrProviderTests(unittest.TestCase):
         self.assertNotIn("parsecore_angle_cls_probe_crops", captured)
         self.assertEqual(engine._angle_cls_probe_crops, 8)
         self.assertEqual(engine._angle_cls_probe_min_crops, 40)
+
+    def test_rapidocr_reuses_the_alternate_recognizer_only_for_full_pdf_pages(self) -> None:
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        box = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+        upstream = Mock(
+            use_text_det=False, use_angle_cls=False, width_height_ratio=-1,
+            min_height=30, print_verbose=False,
+        )
+        upstream.load_img.return_value = image
+        upstream.get_boxes_img_without_det.return_value = [box], [image]
+        upstream.filter_boxes_rec_by_score.side_effect = lambda boxes, results: (boxes, results)
+        upstream.text_recognizer.return_value = [("text", 0.99)], 0.4
+        page_recognizer = Mock(return_value=([("text", 0.99)], 0.1))
+
+        adapter = RapidOcrEngineAdapter(upstream)
+        with patch("parsecore.ocr._recognizer_with_cpu_arena", return_value=page_recognizer) as build:
+            ordinary, ordinary_metrics = adapter(image)
+            build.assert_not_called()
+            page, page_metrics = adapter(image, full_pdf_page=True)
+            self.assertEqual(adapter(image, full_pdf_page=True)[0], page)
+            self.assertEqual(adapter(image)[0], ordinary)
+
+        build.assert_called_once_with(upstream.text_recognizer)
+        self.assertEqual(upstream.text_recognizer.call_count, 2)
+        self.assertEqual(page_recognizer.call_count, 2)
+        self.assertEqual(page, ordinary)
+        self.assertEqual(ordinary_metrics["rec_elapsed_s"], 0.4)
+        self.assertEqual(page_metrics["rec_elapsed_s"], 0.1)
 
     def test_rapidocr_adapter_reports_classifier_hit_counts(self) -> None:
         class _FakeTextCls:

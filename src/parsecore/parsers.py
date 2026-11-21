@@ -35,7 +35,7 @@ from .provider_metadata import (
 )
 from .garble import detect_page_garble_reason
 from .models import Block, BlockType, ParseRequest, SemanticRole
-from .ocr import OcrConfigurationError, OcrRequestError, build_ocr_engine
+from .ocr import OcrConfigurationError, OcrRequestError, RapidOcrEngineAdapter, build_ocr_engine
 from .ocr_cache import (
     PageOcrCache,
     get_default_cache,
@@ -6228,6 +6228,7 @@ def _ocr_stage_lines_from_image(
     column_count_hint: int,
     merge_line_gap_ratio: float,
     timings: _OcrStageTimings,
+    full_pdf_page: bool = False,
     origin: tuple[float, float] = (0.0, 0.0),
     source_width: float | None = None,
     source_height: float | None = None,
@@ -6259,7 +6260,10 @@ def _ocr_stage_lines_from_image(
 
     engine_started = time.monotonic()
     try:
-        result, provider_elapsed = engine(ocr_array)
+        if full_pdf_page and isinstance(engine, RapidOcrEngineAdapter):
+            result, provider_elapsed = engine(ocr_array, full_pdf_page=True)
+        else:
+            result, provider_elapsed = engine(ocr_array)
     except Exception as exc:
         timings.engine_exec_elapsed_s = round(time.monotonic() - engine_started, 6)
         timings.call_elapsed_s = round(time.monotonic() - call_started, 6)
@@ -6369,6 +6373,7 @@ def _extract_ocr_text_from_page(
         column_count_hint=column_count_hint,
         merge_line_gap_ratio=merge_line_gap_ratio,
         timings=timings,
+        full_pdf_page=True,
     )
     if error is not None:
         return None, error, timings

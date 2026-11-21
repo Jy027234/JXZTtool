@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import base64
+from copy import copy
 import io
 import json
 import logging
 import mimetypes
 import os
 from importlib.util import find_spec
+from threading import Lock
 from typing import Any, Mapping
 import urllib.error
 import urllib.request
@@ -243,11 +245,46 @@ def _build_rapidocr_provider_metrics(
     }
 
 
+def _recognizer_with_cpu_arena(recognizer: Any) -> Any:
+    wrapper = getattr(recognizer, "session", None)
+    session = getattr(wrapper, "session", None)
+    model_path = getattr(session, "_model_path", None)
+    if not model_path:
+        return recognizer
+
+    from onnxruntime import InferenceSession
+
+    cpu = "CPUExecutionProvider"
+    if not isinstance(session, InferenceSession) or session.get_providers() != [cpu]:
+        return recognizer
+    options = session.get_session_options()
+    if options.enable_cpu_mem_arena:
+        return recognizer
+    provider_options = dict(session.get_provider_options().get(cpu, {}))
+    provider_options.setdefault("arena_extend_strategy", "kSameAsRequested")
+
+    # ONNX Runtime copies the options when it builds the new session.
+    options.enable_cpu_mem_arena = True
+    try:
+        arena_session = InferenceSession(
+            model_path, sess_options=options, providers=[(cpu, provider_options)],
+        )
+    finally:
+        options.enable_cpu_mem_arena = False
+
+    page_recognizer = copy(recognizer)
+    page_recognizer.session = copy(wrapper)
+    page_recognizer.session.session = arena_session
+    return page_recognizer
+
+
 class RapidOcrEngineAdapter:
     _parsecore_rapidocr = True
 
     def __init__(self, engine: Any, *, options: Mapping[str, Any] | None = None) -> None:
         self._engine = engine
+        self._pdf_page_recognizer: Any | None = None
+        self._pdf_page_recognizer_lock = Lock()
         adapter_options = dict(options or {})
         self._angle_cls_probe_crops = _coerce_non_negative_int(
             adapter_options.get("parsecore_angle_cls_probe_crops"),
@@ -317,7 +354,23 @@ class RapidOcrEngineAdapter:
             rotate_high_count + remaining_high_count,
         )
 
-    def __call__(self, source: Any) -> tuple[list[list[Any]] | None, dict[str, float | int]]:
+    def _get_pdf_page_recognizer(self) -> Any:
+        with self._pdf_page_recognizer_lock:
+            if self._pdf_page_recognizer is None:
+                recognizer = self._engine.text_recognizer
+                try:
+                    self._pdf_page_recognizer = _recognizer_with_cpu_arena(recognizer)
+                except Exception:
+                    _LOGGER.warning("Could not initialize the PDF page recognition arena", exc_info=True)
+                    self._pdf_page_recognizer = recognizer
+            return self._pdf_page_recognizer
+
+    def __call__(
+        self,
+        source: Any,
+        *,
+        full_pdf_page: bool = False,
+    ) -> tuple[list[list[Any]] | None, dict[str, float | int]]:
         img = self._engine.load_img(source)
         h, w = img.shape[:2]
         if self._engine.width_height_ratio == -1:
@@ -364,7 +417,10 @@ class RapidOcrEngineAdapter:
             if self._engine.print_verbose:
                 _LOGGER.info("cls num: %s, elapse: %s", len(img_crop_list), cls_elapsed_s)
 
-        rec_res, rec_elapsed_s = self._engine.text_recognizer(img_crop_list)
+        recognizer = (
+            self._get_pdf_page_recognizer() if full_pdf_page else self._engine.text_recognizer
+        )
+        rec_res, rec_elapsed_s = recognizer(img_crop_list)
         if self._engine.print_verbose:
             _LOGGER.info("rec_res num: %s, elapse: %s", len(rec_res), rec_elapsed_s)
 
