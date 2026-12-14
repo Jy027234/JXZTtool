@@ -1,0 +1,98 @@
+{
+  "config": "parsecore.toml",
+  "generated_at": "2026-04-27T22:34:15+0800",
+  "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+  "post_process_overrides": {
+    "strip_headers_footers": "default"
+  },
+  "request_option_overrides": {
+    "source": "regression-baseline"
+  },
+  "fixtures": [
+    {
+      "fixture": "27-81-17.pdf",
+      "fixture_relative_path": "27-81-17.pdf",
+      "fixture_name": "27-81-17.pdf",
+      "elapsed_s": 2101.508,
+      "request_options": {
+        "source": "regression-baseline"
+      },
+      "block_counts": {
+        "total": 23466,
+        "paragraph": 23153,
+        "table": 312,
+        "chunks": 23466
+      },
+      "quality": {
+        "total_blocks": 23466,
+        "page_count": 1235,
+        "median_block_length": 30.0,
+        "very_short_ratio": 0.180644336486832,
+        "suspected_header_footer_total": 1993,
+        "numeric_heavy_total": 1889,
+        "long_block_total": 19
+      },
+      "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+      "layout_signals": {
+        "pages_with_layout_metadata": 1235,
+        "multi_column_pages": 2,
+        "header_footer_stripped_pages": 0,
+        "header_footer_stripped_blocks": 0,
+        "ocr_attempted_pages": 1235,
+        "ocr_attempted_blocks": 23465,
+        "ocr_fallback_pages": 1235,
+        "ocr_fallback_blocks": 23465,
+        "ocr_failed_pages": 0,
+        "ocr_failed_blocks": 0,
+        "layout_elapsed_s": 99.71959700000001,
+        "ocr_engine_init_elapsed_s": 1.298843,
+        "ocr_render_elapsed_s": 104.515047,
+        "ocr_input_prepare_elapsed_s": 3.357167,
+        "ocr_engine_exec_elapsed_s": 1843.965023,
+        "ocr_call_elapsed_s": 1847.339244,
+        "ocr_provider_elapsed_s": 1753.655384,
+        "ocr_provider_det_elapsed_s": 255.892175,
+        "ocr_provider_cls_elapsed_s": 51.934889,
+        "ocr_provider_rec_elapsed_s": 1445.828336,
+        "ocr_provider_crop_count": 47615,
+        "ocr_provider_cls_rotate_positive_count": 5945,
+        "ocr_provider_cls_rotate_high_count": 2931,
+        "ocr_postprocess_elapsed_s": 0.45867600000000003,
+        "ocr_total_elapsed_s": 1954.301599,
+        "max_ocr_page_elapsed_s": 6.476632,
+        "fixture_relative_path": "27-81-17.pdf"
+      },
+      "layout_quality": {
+        "enabled": true,
+        "multi_column_pages": 2,
+        "applied_pages": 2,
+        "applied_blocks": 164,
+        "applied_page_ratio": 1.0,
+        "strategy_counts": {
+          "column-reflow": 164
+        }
+      },
+      "embedding_quality": {
+        "total_chunks": 23466,
+        "embedded_chunks": 0,
+        "embedded_chunk_ratio": 0.0,
+        "mean_embedding_dim_norm": 0.0
+      },
+      "table_quality": {
+        "enabled": false,
+        "output_format": "markdown",
+        "table_block_count": 312,
+        "table_blocks_with_cells": 312,
+        "table_chunk_count": 312,
+        "rendered_ready_chunks": 0,
+        "rendered_ready_ratio": 0.0,
+        "markdown_ready_chunks": 0,
+        "tsv_ready_chunks": 175,
+        "total_rows": 1025,
+        "total_cols": 1099,
+        "mean_rows_per_table": 3.285,
+        "mean_cols_per_table": 3.522
+      }
+    }
+  ]
+}

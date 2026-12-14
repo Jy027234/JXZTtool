@@ -36,7 +36,7 @@
 
 ## 最近记录的本地验证结果
 
-2026-11-21，`bd6462d` 的本机 fast 发版门禁为 `ok / verified`，1,226 项通过、6 项跳过。8 个 schema、8 份载荷、3 项真实语料基线和 6 次局部 Provider 执行通过。`f46b4bc` 的 GitHub Fast self-check 通过，报告可下载，CI 真实样本回归仍为 `unverified`。[验收范围与报告](parsecore-reliability-mineru-todo-20260920.md#15-导出收尾与当前验收)
+`cdf2bdf` 的本机 fast 发版门禁为 `ok / verified`，1,232 项通过、7 项跳过。8 个 schema、8 份载荷、3 项真实语料基线和 6 次局部 Provider 执行通过。GitHub Fast self-check 以 smoke 模式通过，CI 真实样本回归仍为 `unverified`。整页 OCR 启用新版识别会话后，297 页 CMM 首轮峰值 RSS 比绕过该会话高约 107.5 MiB。[验收范围与报告](parsecore-reliability-mineru-todo-20260920.md#16-复核发布与回归套件)
 
 2026-05-10 历史大 PDF 样本只读抽检：
 

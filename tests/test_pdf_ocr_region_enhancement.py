@@ -651,6 +651,82 @@ class MixedPageEnhancementTests(unittest.TestCase):
             )
         )
 
+    def test_clipped_band_maps_back_to_the_visible_page_and_keeps_native_text(self) -> None:
+        page = _FakePage([_line(USABLE_ONE, 100), _line(GARBLED, 15, x0=-5, x1=110)])
+        page.bbox = (10, 20, 310, 420)
+        engine = _RecordingEngine([(_box(0, 0, 100, 7), "Recovered", 0.95)])
+        parser = _parser(ocr_render_resolution=72)
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)):
+            text, _, error, timings = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+
+        self.assertIsNone(error)
+        self.assertEqual(page.cropped, [(10, 20, 110, 27)])
+        self.assertIn(USABLE_ONE, text)
+        self.assertNotIn(GARBLED, text)
+        recovered = next(line for line in timings.ocr_lines if line["text"] == "Recovered")
+        self.assertEqual(recovered["bbox"], (10, 20, 110, 27))
+
+    def test_off_page_bands_do_not_start_ocr_on_an_otherwise_readable_page(self) -> None:
+        page = _FakePage([_line(USABLE_ONE, 100), _line(GARBLED, 400)])
+        parser = _parser()
+        with patch.object(parser, "_ensure_pdf_ocr_engine") as start:
+            result = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+        start.assert_not_called()
+        self.assertEqual(result[:3], (None, None, None))
+        self.assertEqual(page.cropped, [])
+
+    def test_empty_pixel_strip_is_skipped_but_a_render_error_is_reported(self) -> None:
+        page = _FakePage([_line(USABLE_ONE, 100), _line(GARBLED, 399.9)])
+        parser = _parser()
+        engine = _RecordingEngine()
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)), patch.object(
+            page, "crop"
+        ) as crop:
+            crop.return_value.to_image.return_value.original = Image.new("RGB", (200, 0))
+            result = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+            self.assertEqual(result[:3], (None, "mixed_page_regions", "empty_ocr_text"))
+            crop.side_effect = ValueError("render failed")
+            result = parser._maybe_recover_page_with_ocr(page, [], 1, GARBLED)
+            self.assertEqual(result[:3], (None, "cid_dense", "ocr_render_failed"))
+        self.assertEqual(engine.calls, 0)
+
+    def test_picture_crop_respects_cropbox_and_skips_invisible_pictures(self) -> None:
+        page = _FakePage([_line(USABLE_ONE, 100)])
+        page.bbox = (0, 0, 300, 400)
+        page.cropbox = (10, 10, 290, 390)
+        page.images = [
+            {"x0": 150, "top": 300, "x1": 350, "bottom": 450},
+            {"x0": 320, "top": 100, "x1": 420, "bottom": 200},
+        ]
+        parser = _parser(ocr_image_regions=True)
+        engine = _RecordingEngine([(_box(0, 0, 50, 12), "Label", 0.95)])
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)):
+            text, _, error, timings = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+        self.assertIsNone(error)
+        self.assertEqual(page.cropped, [(150, 300, 290, 390)])
+        self.assertEqual(engine.calls, 1)
+        self.assertIn(USABLE_ONE, text)
+        self.assertEqual(timings.ocr_lines[-1]["source_kind"], "pdf_ocr_image_region")
+
+    def test_bad_page_with_unreliable_regions_and_no_recognition_uses_masked_page(self) -> None:
+        page = _FakePage([_line(GARBLED, 100), _line(GARBLED, 410)])
+        parser = _parser()
+        tables = [(20, 200, 250, 250)]
+
+        def engine(array):
+            return [], {"crop_count": 2}
+
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)), patch(
+            "parsecore.parsers._extract_ocr_text_from_page",
+            return_value=("Recovered", None, _OcrStageTimings(provider_crop_count=3)),
+        ) as whole:
+            text, reason, error, timings = parser._maybe_recover_page_with_ocr(page, tables, 1, GARBLED)
+        whole.assert_called_once()
+        self.assertEqual(timings.provider_crop_count, 5)
+        self.assertEqual(whole.call_args.kwargs["table_bboxes"], tables)
+        self.assertEqual(page.cropped, [(50, 100, 280, 112)])
+        self.assertEqual((text, reason, error), ("Recovered", "cid_dense", None))
+
     def test_the_recovered_line_keeps_page_coordinates(self) -> None:
         page = self._page()
         engine = _RecordingEngine([(_box(2.0, 2.0, 60.0, 12.0), "Torque value", 0.95)])

@@ -13,7 +13,7 @@
 
 ## 默认入口
 
-2026-11-14 最终本地 fast 发版门禁通过。pytest 8.4.2 下有 1,214 项通过、6 项跳过。[样本回归和验证范围](parsecore-reliability-mineru-todo-20260920.md#12-p1-至-p3-总验收)
+2026-12-14 本机 fast 发版门禁为 `ok / verified`，pytest 8.4.2 下有 1,236 项通过、7 项跳过。Full 扩展样本有两项漂移，Perf 缺一份 PDF。已推送的 `cdf2bdf` 在 CI 的真实样本回归为 `unverified`。[样本回归和验证范围](parsecore-reliability-mineru-todo-20260920.md#16-复核发布与回归套件)
 
 CI 中的 Postgres/pgvector smoke job 仅由定时或手动 `workflow_dispatch` 触发，不属于默认 PR 门禁；它验证存储/索引集成，不验证正式版本发布或生产部署。
 
@@ -29,9 +29,12 @@ d:/个人文件/个人开发/解析管理中台/.venv/Scripts/python.exe -m pars
 d:/个人文件/个人开发/解析管理中台/.venv/Scripts/python.exe -m parsecore.cli self-check
 ```
 
-slow/full 专项自检：
+### Full 和 Perf 专项自检
+
+Full 和 Perf 的补充基线使用相对文件名。先将 `PARSECORE_REGRESSION_FIXTURE_ROOT` 指向本机语料目录，目录下的文件名须与基线的 `fixture_relative_path` 一致。Full 的 8 项中启用 5 项，含 3 项 fast 基线和 2 项扩展样本。其余 3 项禁用。Perf 有 2 个启用条目。两套 Provider 清单引用对应的同一组基线。
 
 ```powershell
+$env:PARSECORE_REGRESSION_FIXTURE_ROOT = "D:\app\uploads"
 d:/个人文件/个人开发/解析管理中台/.venv/Scripts/python.exe -m parsecore.cli self-check --profile slow
 ```
 
@@ -103,7 +106,7 @@ fixture 解析顺序：`fixture_relative_path` + `PARSECORE_REGRESSION_FIXTURE_R
 | 字段 | 含义 |
 | --- | --- |
 | `available` | 所有被选中条目都可运行：baseline 可读、至少 1 个 fixture 且都存在。CI 沿用该键判断“本 runner 能否真正执行回归”（disabled/被 tag 排除的条目不再参与） |
-| `verified` | `available` 且条目数/样本数非 0 且无 hash 漂移。“样本没被换过”才是可复现的质量证据 |
+| `verified` | `available` 且条目数、样本数非 0，已登记的哈希无漂移。历史基线缺少指纹时还需查看 `hash_unrecorded_fixtures`，这一项只告警。 |
 
 报告同时给出 `totals`（`verified/available/missing/skipped/disabled/empty/hash_drift/error` 条目数与 fixture 数）、`reasons`、`fixture_reasons` 与逐条目/逐 fixture 明细，可直接用于发版报告归档。
 
@@ -279,7 +282,7 @@ fast profile 当前覆盖以下基线样本：
 
 `sample-flight-ops-manual-r2` 与 `sample-25-51-06` 现留给 `slow/full` 专项窗口；`sample-27-81-17` 与 `sample-cmm-32-48-21-ocr` 已拆到独立 `perf` 窗口，不计入默认 fast 门禁失败。
 
-`sample-27-81-17` 当前同时承担复杂版面阅读顺序专项样本职责：`tools/regression_baseline.py` 已为其补上 `layout_quality` 指标与 drift 门槛，且 `baseline.27-81-17.json` 已重存为原生携带 `layout_quality` 的专项 baseline；最近一次单独 `check` 结果为 `multi_col=2 / layout_ro_pages=2 / OK`。它现转入 `perf` 窗口，避免继续把布局/OCR 重样本压在 `full` 门禁内。
+`sample-27-81-17` 同时覆盖复杂版面阅读顺序。`baseline.portable.27-81-17.json` 保留了历史 `layout_quality` 指标和漂移检查所需的数据。本机缺少原 PDF，历史记录也未提供该文件的 SHA-256。补齐文件后需核对来源及指纹，再判定 Perf 真实语料验收结果。
 
 2026-04-27 最近一次全量自检结果：
 

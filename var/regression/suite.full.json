@@ -1,0 +1,42 @@
+{
+  "entries": [
+    {
+      "name": "primary-default",
+      "baseline": "baseline.native-preservation-20261007.default.json"
+    },
+    {
+      "name": "primary-table-structure",
+      "baseline": "baseline.native-preservation-20261007.table.json"
+    },
+    {
+      "name": "primary-strip-hf",
+      "baseline": "baseline.native-preservation-20261007.strip-hf.json"
+    },
+    {
+      "name": "sample-25-51-06",
+      "baseline": "baseline.portable.25-51-06.json"
+    },
+    {
+      "name": "sample-flight-ops-manual-r2",
+      "baseline": "baseline.portable.flight-ops-manual-r2.json"
+    },
+    {
+      "name": "multi-column-pdf",
+      "disabled": true,
+      "fixture_relative_path": "fixtures/multi-column.pdf",
+      "_description": "P3-T07: 多栏 PDF — 验证读序低置信检测和跨栏 block 拆分"
+    },
+    {
+      "name": "figure-pdf",
+      "disabled": true,
+      "fixture_relative_path": "fixtures/figure-sample.pdf",
+      "_description": "P3-T07: 图示 PDF — 验证 figure block caption/alt_text 渲染"
+    },
+    {
+      "name": "docx-sample",
+      "disabled": true,
+      "fixture_relative_path": "fixtures/docx-sample.docx",
+      "_description": "P3-T07: DOCX — 验证标题层级和表格结构"
+    }
+  ]
+}

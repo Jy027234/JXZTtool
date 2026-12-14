@@ -110,6 +110,27 @@ class SelfCheckTests(unittest.TestCase):
             ("var", "regression", "suite.perf.json"),
         )
 
+    def test_full_and_perf_suites_ship_matching_baselines_without_requiring_pdfs(self) -> None:
+        for profile, count in (("full", 5), ("perf", 2)):
+            with self.subTest(profile=profile):
+                suite = Path(self_check._default_suite_for_profile(profile))
+                provider = Path(self_check._default_provider_suite_for_profile(profile))
+                entries = json.loads(suite.read_text(encoding="utf-8"))["entries"]
+                provider_entries = json.loads(provider.read_text(encoding="utf-8"))["entries"]
+                baselines = {
+                    item["name"]: item["baseline"] for item in entries if not item.get("disabled")
+                }
+                self.assertEqual(len(baselines), count)
+                self.assertEqual(baselines, {
+                    item["name"]: item["baseline"] for item in provider_entries if not item.get("disabled")
+                })
+                for name in baselines.values():
+                    baseline = json.loads((suite.parent / name).read_text(encoding="utf-8"))
+                    self.assertTrue(baseline["fixtures"])
+                    for fixture in baseline["fixtures"]:
+                        self.assertEqual(fixture["fixture_relative_path"], fixture["fixture_name"])
+                        self.assertGreater(fixture["quality"]["page_count"], 0)
+
     def test_default_provider_suite_for_profile_supports_fast_full_and_perf_lanes(self) -> None:
         self.assertEqual(
             Path(self_check._default_provider_suite_for_profile(self_check.FAST_PROFILE)).parts[-3:],

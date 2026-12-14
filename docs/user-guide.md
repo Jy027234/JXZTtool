@@ -120,21 +120,27 @@ $publication = Invoke-RestMethod "http://127.0.0.1:8090/v1/parse/documents/demo-
 
 ```powershell
 $runId = $publication.preview_run_id
+$generation = $publication.publication_generation
 Invoke-RestMethod "http://127.0.0.1:8090/v1/parse/documents/demo-doc/preview?run_id=$runId&projection=structured"
 ```
 
 SDK 对应调用为 `runtime.get_document_preview(doc_id="demo-doc", parse_run_id=run_id, tenant_id="default")`。预览响应标注 `is_formal_version=false`、`pinned=false` 和 `served_run_id`；只允许读取指定文档、租户下已封存且可复核的未发布 run。预览不会替换普通 GET 返回的旧正式版本。没有正式版本时，普通 GET 仍不提供待审正文；已有 job 时可能返回 HTTP 200 和空正文，消费方应检查 `publication.is_formal_version` 与 `served_run_id`，不能只据 HTTP 状态认定已有正式结果。
 
-人工核对确认可以发布后，提交明确 run 和复核依据：
+人工核对后，提交选定的待审 run、复核开始时的正式版本代次和复核依据。
 
 ```powershell
 $review = @{
   parse_run_id = $runId
+  publication_generation = $generation
   reviewer = "reviewer-name"
   reason = "Checked source pages and confirmed this version."
 } | ConvertTo-Json
 Invoke-RestMethod -Method Post -ContentType "application/json" -Body $review "http://127.0.0.1:8090/v1/parse/documents/demo-doc/publication/publish"
 ```
+
+复核期间若正式版本发生变化，服务返回 HTTP 409 和 `publication_rejected_stale`。重新读取 publication，对照最新正式版重新复核，再提交决定。仅替换代次自动重试会跳过复核。
+
+`publication_generation` 应为非负整数，首次发布前为 `0`。传入时须同时指定待审 run，代次格式错误或缺少 run 会返回 HTTP 400。SDK 用 `runtime.publish_reviewed_run(doc_id="demo-doc", parse_run_id=run_id, expected_generation=generation, reviewer="qa-1")`。省略代次的旧调用沿用提交时读取的正式版本，只覆盖提交过程中的并发变化。
 
 发布成功后，普通 GET、records 与导出读取同一正式 run。缺少必需产物或后端能力不能通过人工复核绕过；不要在未看过待审正文时自动调用 publish。
 

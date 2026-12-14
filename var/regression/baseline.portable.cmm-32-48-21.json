@@ -1,0 +1,41 @@
+{
+  "config": "parsecore.toml",
+  "generated_at": "2026-04-25T19:06:00+0800",
+  "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+  "post_process_overrides": {
+    "strip_headers_footers": "default"
+  },
+  "fixtures": [
+    {
+      "fixture": "CMM 32-48-21 R3 TR32-1~2 (C20780000) A320NEO Carbon Brake 2024-9-17.pdf",
+      "fixture_relative_path": "CMM 32-48-21 R3 TR32-1~2 (C20780000) A320NEO Carbon Brake 2024-9-17.pdf",
+      "fixture_name": "CMM 32-48-21 R3 TR32-1~2 (C20780000) A320NEO Carbon Brake 2024-9-17.pdf",
+      "elapsed_s": 435.153,
+      "block_counts": {
+        "total": 3596,
+        "paragraph": 3512,
+        "table": 83,
+        "chunks": 3596
+      },
+      "quality": {
+        "total_blocks": 3596,
+        "page_count": 218,
+        "median_block_length": 30.0,
+        "very_short_ratio": 0.14265850945494996,
+        "suspected_header_footer_total": 104,
+        "numeric_heavy_total": 75,
+        "long_block_total": 20
+      },
+      "layout_signals": {
+        "pages_with_layout_metadata": 218,
+        "multi_column_pages": 0,
+        "header_footer_stripped_pages": 0,
+        "header_footer_stripped_blocks": 0,
+        "ocr_fallback_pages": 217,
+        "ocr_fallback_blocks": 3593
+      },
+      "fixture_sha256": "be881dc8705056f410ee6da9b52816ab4d26a7d10a53747baeaf161d9351a11d",
+      "fixture_size_bytes": 103130118
+    }
+  ]
+}

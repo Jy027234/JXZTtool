@@ -897,7 +897,9 @@ P0-03～P0-05 引入的运维命令（均使用同一个 `--config`）：
 
 # 复核通过后，把预览 run 发布为正式版本（必须给出 reason 或 reviewer）
 #   POST /v1/parse/documents/{doc_id}/publication/publish
-#   body: {"reason": "签名页已与纸质件核对", "reviewer": "qa-1", "parse_run_id": "<可选，默认取预览 run>"}
+#   body: {"reason": "签名页已与纸质件核对", "reviewer": "qa-1", "parse_run_id": "<已复核的 run>", "publication_generation": 0}
+#   代次取自复核开始时的 GET，首次发布前为 0。传入代次时须指定 run，版本变化返回 409，需重新复核。
+#   旧调用可省略代次，此时仍可默认选取当前预览 run。
 #   返回与 GET 相同的发布状态载荷（diagnostics.published_after_review 记录本次决定）
 #   该校验结论不会被改写：run 仍是 warning/needs_review，只是被人工接受；
 #   rejected / error / not_run 的 run 不可通过该入口发布。

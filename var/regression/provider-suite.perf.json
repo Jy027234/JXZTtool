@@ -12,11 +12,11 @@
   "entries": [
     {
       "name": "sample-27-81-17",
-      "baseline": "baseline.27-81-17.json"
+      "baseline": "baseline.portable.27-81-17.json"
     },
     {
       "name": "sample-cmm-32-48-21-ocr",
-      "baseline": "baseline.cmm-32-48-21.json"
+      "baseline": "baseline.portable.cmm-32-48-21.json"
     }
   ]
 }

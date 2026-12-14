@@ -1,0 +1,42 @@
+{
+  "config": "parsecore.toml",
+  "generated_at": "2026-04-25T16:06:36+0800",
+  "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+  "post_process_overrides": {
+    "strip_headers_footers": "default"
+  },
+  "fixtures": [
+    {
+      "fixture": "25-51-06.pdf",
+      "fixture_relative_path": "25-51-06.pdf",
+      "fixture_name": "25-51-06.pdf",
+      "elapsed_s": 194.525,
+      "block_counts": {
+        "total": 851,
+        "paragraph": 839,
+        "table": 11,
+        "chunks": 851
+      },
+      "quality": {
+        "total_blocks": 851,
+        "page_count": 45,
+        "median_block_length": 32.0,
+        "very_short_ratio": 0.10105757931844889,
+        "suspected_header_footer_total": 83,
+        "numeric_heavy_total": 79,
+        "long_block_total": 1
+      },
+      "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+      "layout_signals": {
+        "pages_with_layout_metadata": 45,
+        "multi_column_pages": 0,
+        "header_footer_stripped_pages": 0,
+        "header_footer_stripped_blocks": 0,
+        "ocr_fallback_pages": 45,
+        "ocr_fallback_blocks": 850
+      },
+      "fixture_sha256": "0f298e875bfffeeb283538f5d4f49e30d1c4f20abc5be133d18cfaa090cf6a07",
+      "fixture_size_bytes": 2550424
+    }
+  ]
+}

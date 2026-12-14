@@ -605,10 +605,15 @@ class ParseRuntime:
         doc_id: str,
         tenant_id: str | None = None,
         parse_run_id: str | None = None,
+        expected_generation: int | None = None,
         reason: str = "",
         reviewer: str = "",
     ) -> dict[str, Any]:
         """Make a reviewed preview run the formal version of a document.
+
+        Pass the reviewed run and the publication generation observed before
+        review to fence the entire review interval. Legacy callers fence only
+        the publish transaction against changes since this method was called.
 
         A run whose validation asked for a decision (``warning`` /
         ``needs_review``) is kept as a preview on purpose.  A reviewer who accepts
@@ -624,8 +629,13 @@ class ParseRuntime:
 
         if not self.run_publication_ready or self.run_store is None:
             raise RuntimeError("run publication is not available for this backend")
-        state = self.publication_state(doc_id=doc_id, tenant_id=tenant_id)
-        run_id = str(parse_run_id or state.get("preview_run_id") or "").strip()
+        if expected_generation is None:
+            state = self.publication_state(doc_id=doc_id, tenant_id=tenant_id)
+            expected_generation = int(state.get("publication_generation") or 0)
+            parse_run_id = parse_run_id or state.get("preview_run_id")
+        elif type(expected_generation) is not int or expected_generation < 0:
+            raise ValueError("invalid_publication_generation")
+        run_id = str(parse_run_id or "").strip()
         if not run_id:
             raise LookupError(f"no preview run to publish for doc_id={doc_id!r}")
         record = self.run_store.get_run(parse_run_id=run_id)
@@ -637,7 +647,7 @@ class ParseRuntime:
             raise LookupError(f"run {run_id!r} does not belong to doc_id={doc_id!r}")
         result = self.run_store.publish_run(
             parse_run_id=run_id,
-            expected_generation=int(state.get("publication_generation") or 0),
+            expected_generation=expected_generation,
             durable_index=self._index_supports_run_isolation(),
             profile=str(record.artifact_profile or self.settings.runtime.run_artifact_profile or "default"),
             actor=reviewer or "reviewer",

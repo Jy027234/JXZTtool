@@ -12,23 +12,23 @@
   "entries": [
     {
       "name": "primary-default",
-      "baseline": "baseline.json"
+      "baseline": "baseline.native-preservation-20261007.default.json"
     },
     {
       "name": "primary-table-structure",
-      "baseline": "baseline.table-structure.primary.json"
+      "baseline": "baseline.native-preservation-20261007.table.json"
     },
     {
       "name": "primary-strip-hf",
-      "baseline": "baseline.strip_hf.json"
+      "baseline": "baseline.native-preservation-20261007.strip-hf.json"
     },
     {
       "name": "sample-25-51-06",
-      "baseline": "baseline.25-51-06.json"
+      "baseline": "baseline.portable.25-51-06.json"
     },
     {
       "name": "sample-flight-ops-manual-r2",
-      "baseline": "baseline.flight-ops-manual-r2.json"
+      "baseline": "baseline.portable.flight-ops-manual-r2.json"
     },
     {
       "name": "multi-column-pdf",

@@ -450,6 +450,85 @@ class RuntimePublicationTests(unittest.TestCase):
 
 
 class PublicationEndpointTests(unittest.TestCase):
+    def test_review_cannot_overwrite_a_publication_changed_since_preview(self) -> None:
+        url = "/v1/parse/documents/doc-1/publication"
+        with TemporaryWorkspace(CONFIG) as workspace:
+            with TestClient(create_app(workspace.config_path)) as client:
+                runtime = client.app.state.runtime
+
+                def stage(text: str, status: str):
+                    return runtime.publish_run(
+                        doc_id="doc-1",
+                        artifacts=RunArtifacts(
+                            blocks=(_block(text, text, doc_id="doc-1"),),
+                            views={"pages": [{"page_number": 1, "text": text}]},
+                        ),
+                        job_id=f"job-{text}",
+                        validation_status=status,
+                    )
+
+                stage("original", "passed")
+                preview = stage("reviewed", "warning")
+                observed = client.get(url).json()
+                self.assertEqual(observed["preview_run_id"], preview["parse_run_id"])
+                decision = {
+                    "parse_run_id": observed["preview_run_id"],
+                    "publication_generation": observed["publication_generation"],
+                    "reviewer": "qa-1",
+                }
+                newer = stage("newer", "passed")
+                stale = client.post(f"{url}/publish", json=decision)
+                self.assertEqual(stale.status_code, 409)
+                self.assertEqual(stale.json()["code"], "publication_rejected_stale")
+                current = client.get(url).json()
+                self.assertEqual(current["active_run_id"], newer["parse_run_id"])
+                self.assertEqual(current["publication_generation"], 2)
+                snapshot = runtime.get_document(doc_id="doc-1")
+                self.assertEqual([block.content for block in snapshot["blocks"]], ["newer"])
+                self.assertEqual(
+                    runtime.run_store.get_run(parse_run_id=preview["parse_run_id"]).publication_status,
+                    "unpublished",
+                )
+
+                # After a fresh review against the current version, the same run can be accepted.
+                decision["publication_generation"] = current["publication_generation"]
+                accepted = client.post(f"{url}/publish", json=decision)
+                self.assertEqual(accepted.status_code, 200)
+                self.assertEqual(accepted.json()["active_run_id"], preview["parse_run_id"])
+                self.assertEqual(accepted.json()["publication_generation"], 3)
+
+    def test_review_generation_zero_is_checked_and_invalid_values_are_rejected(self) -> None:
+        url = "/v1/parse/documents/doc-1/publication"
+        with TemporaryWorkspace(CONFIG) as workspace:
+            with TestClient(create_app(workspace.config_path)) as client:
+                preview = client.app.state.runtime.publish_run(
+                    doc_id="doc-1",
+                    artifacts=RunArtifacts(
+                        blocks=(_block("b1", "preview", doc_id="doc-1"),),
+                        views={"pages": [{"page_number": 1, "text": "preview"}]},
+                    ),
+                    job_id="job-review",
+                    validation_status="warning",
+                )
+                decision = {"reviewer": "qa-1", "parse_run_id": preview["parse_run_id"]}
+                unpinned = client.post(
+                    f"{url}/publish", json={"reviewer": "qa-1", "publication_generation": 0}
+                )
+                self.assertEqual(unpinned.status_code, 400)
+                self.assertEqual(unpinned.json()["code"], "review_run_required")
+                for invalid in (None, False, -1, 0.5, "0"):
+                    with self.subTest(generation=invalid):
+                        response = client.post(
+                            f"{url}/publish", json={**decision, "publication_generation": invalid}
+                        )
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json()["code"], "invalid_publication_generation")
+                self.assertEqual(client.get(url).json()["publication_generation"], 0)
+                decision["publication_generation"] = 0
+                self.assertEqual(client.post(f"{url}/publish", json=decision).status_code, 200)
+                self.assertEqual(client.post(f"{url}/publish", json=decision).status_code, 409)
+                self.assertEqual(client.get(url).json()["publication_generation"], 1)
+
     def test_publication_endpoint_reports_not_ready_without_a_published_run(self) -> None:
         with TemporaryWorkspace(CONFIG) as workspace:
             app = create_app(workspace.config_path)

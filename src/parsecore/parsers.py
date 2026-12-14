@@ -1830,6 +1830,14 @@ class PdfTextParser(ParserAdapter):
                     page_width=page_width,
                     page_height=page_height,
                 )
+        retry_whole_page = False
+        if regions or image_regions:
+            visible_regions = _visible_ocr_regions(page, regions)
+            # A bad text layer can place its glyphs outside the rendered page.
+            # Only retry empty crops if the page itself already qualified for OCR.
+            retry_whole_page = reason is not None and visible_regions != regions
+            regions = visible_regions
+            image_regions = _visible_ocr_regions(page, image_regions)
         if reason is None and not regions and not image_regions:
             return None, None, None, timings
         if reason is None:
@@ -1855,22 +1863,23 @@ class PdfTextParser(ParserAdapter):
                 image_regions=image_regions,
             )
             timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
-            if merged_lines is None:
+            if merged_lines is not None:
+                merged_lines, _line_symbol_mappings = _normalize_pdf_symbol_line_records(
+                    page,
+                    merged_lines,
+                )
+                timings.ocr_lines = merged_lines
+                text = _text_from_merged_lines(
+                    merged_lines,
+                    column_count_hint=column_count_hint,
+                    page_width=page_width,
+                    page_height=page_height,
+                )
+                if not text:
+                    return None, reason, "empty_ocr_text", timings
+                return text, reason, None, timings
+            if region_failure or not retry_whole_page:
                 return None, reason, region_failure or "empty_ocr_text", timings
-            merged_lines, _line_symbol_mappings = _normalize_pdf_symbol_line_records(
-                page,
-                merged_lines,
-            )
-            timings.ocr_lines = merged_lines
-            text = _text_from_merged_lines(
-                merged_lines,
-                column_count_hint=column_count_hint,
-                page_width=page_width,
-                page_height=page_height,
-            )
-            if not text:
-                return None, reason, "empty_ocr_text", timings
-            return text, reason, None, timings
         text, ocr_error_reason, extract_timings = _extract_ocr_text_from_page(
             page,
             engine=engine,
@@ -1880,22 +1889,23 @@ class PdfTextParser(ParserAdapter):
             column_count_hint=column_count_hint,
             merge_line_gap_ratio=self._ocr_merge_line_gap_ratio,
         )
-        timings.render_elapsed_s = extract_timings.render_elapsed_s
-        timings.input_prepare_elapsed_s = getattr(extract_timings, "input_prepare_elapsed_s", 0.0)
-        timings.engine_exec_elapsed_s = getattr(extract_timings, "engine_exec_elapsed_s", 0.0)
-        timings.call_elapsed_s = extract_timings.call_elapsed_s
-        timings.provider_elapsed_s = extract_timings.provider_elapsed_s
-        timings.provider_det_elapsed_s = getattr(extract_timings, "provider_det_elapsed_s", 0.0)
-        timings.provider_cls_elapsed_s = getattr(extract_timings, "provider_cls_elapsed_s", 0.0)
-        timings.provider_rec_elapsed_s = getattr(extract_timings, "provider_rec_elapsed_s", 0.0)
-        timings.provider_crop_count = int(getattr(extract_timings, "provider_crop_count", 0) or 0)
-        timings.provider_cls_rotate_positive_count = int(
+        # Retain work already spent on empty regions before the full-page retry.
+        timings.render_elapsed_s += extract_timings.render_elapsed_s
+        timings.input_prepare_elapsed_s += getattr(extract_timings, "input_prepare_elapsed_s", 0.0)
+        timings.engine_exec_elapsed_s += getattr(extract_timings, "engine_exec_elapsed_s", 0.0)
+        timings.call_elapsed_s += extract_timings.call_elapsed_s
+        timings.provider_elapsed_s += extract_timings.provider_elapsed_s
+        timings.provider_det_elapsed_s += getattr(extract_timings, "provider_det_elapsed_s", 0.0)
+        timings.provider_cls_elapsed_s += getattr(extract_timings, "provider_cls_elapsed_s", 0.0)
+        timings.provider_rec_elapsed_s += getattr(extract_timings, "provider_rec_elapsed_s", 0.0)
+        timings.provider_crop_count += int(getattr(extract_timings, "provider_crop_count", 0) or 0)
+        timings.provider_cls_rotate_positive_count += int(
             getattr(extract_timings, "provider_cls_rotate_positive_count", 0) or 0
         )
-        timings.provider_cls_rotate_high_count = int(
+        timings.provider_cls_rotate_high_count += int(
             getattr(extract_timings, "provider_cls_rotate_high_count", 0) or 0
         )
-        timings.postprocess_elapsed_s = extract_timings.postprocess_elapsed_s
+        timings.postprocess_elapsed_s += extract_timings.postprocess_elapsed_s
         timings.ocr_lines = [
             dict(line)
             for line in getattr(extract_timings, "ocr_lines", ()) or ()
@@ -6382,6 +6392,25 @@ def _extract_ocr_text_from_page(
     return "\n\n".join(paragraphs), None, timings
 
 
+def _visible_ocr_regions(
+    page: Any,
+    regions: Sequence[tuple[float, float, float, float]],
+) -> list[tuple[float, float, float, float]]:
+    """Use the same visible box for cropping, line replacement and OCR coordinates."""
+
+    bounds = getattr(page, "bbox", None) or (0.0, 0.0, page.width, page.height)
+    crop = getattr(page, "cropbox", None) or bounds
+    left, top = max(bounds[0], crop[0]), max(bounds[1], crop[1])
+    right, bottom = min(bounds[2], crop[2]), min(bounds[3], crop[3])
+    visible = []
+    for x0, y0, x1, y1 in regions:
+        x0, y0 = max(x0, left), max(y0, top)
+        x1, y1 = min(x1, right), min(y1, bottom)
+        if x0 < x1 and y0 < y1:
+            visible.append((x0, y0, x1, y1))
+    return visible
+
+
 def _extract_ocr_region_lines(
     page: Any,
     *,
@@ -6402,6 +6431,9 @@ def _extract_ocr_region_lines(
     timings.render_elapsed_s = round(
         timings.render_elapsed_s + (time.monotonic() - render_started), 6
     )
+    # A sliver at the page edge may round down to zero pixels.
+    if not rendered.width or not rendered.height:
+        return [], None
     before = len(timings.ocr_lines)
     # A region is a band, not a page: its lines are read top to bottom, left to
     # right, so the page's own column hint must not be applied inside it.

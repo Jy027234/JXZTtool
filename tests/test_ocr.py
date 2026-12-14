@@ -103,7 +103,7 @@ class OcrProviderTests(unittest.TestCase):
         self.assertEqual(engine._angle_cls_probe_crops, 8)
         self.assertEqual(engine._angle_cls_probe_min_crops, 40)
 
-    def test_rapidocr_reuses_the_alternate_recognizer_only_for_full_pdf_pages(self) -> None:
+    def _single_box_engine(self):
         image = np.zeros((32, 32, 3), dtype=np.uint8)
         box = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
         upstream = Mock(
@@ -114,6 +114,10 @@ class OcrProviderTests(unittest.TestCase):
         upstream.get_boxes_img_without_det.return_value = [box], [image]
         upstream.filter_boxes_rec_by_score.side_effect = lambda boxes, results: (boxes, results)
         upstream.text_recognizer.return_value = [("text", 0.99)], 0.4
+        return image, upstream
+
+    def test_rapidocr_reuses_the_alternate_recognizer_only_for_full_pdf_pages(self) -> None:
+        image, upstream = self._single_box_engine()
         page_recognizer = Mock(return_value=([("text", 0.99)], 0.1))
 
         adapter = RapidOcrEngineAdapter(upstream)
@@ -130,6 +134,23 @@ class OcrProviderTests(unittest.TestCase):
         self.assertEqual(page, ordinary)
         self.assertEqual(ordinary_metrics["rec_elapsed_s"], 0.4)
         self.assertEqual(page_metrics["rec_elapsed_s"], 0.1)
+
+    def test_pdf_recognizer_init_failure_reuses_original_without_retrying(self) -> None:
+        image, upstream = self._single_box_engine()
+        adapter = RapidOcrEngineAdapter(upstream)
+        expected = adapter(image)
+        with patch(
+            "parsecore.ocr._recognizer_with_cpu_arena", side_effect=RuntimeError("arena init failed")
+        ) as build:
+            with self.assertLogs("parsecore.ocr", level="WARNING") as logs:
+                self.assertEqual(adapter(image, full_pdf_page=True), expected)
+                self.assertEqual(adapter(image, full_pdf_page=True), expected)
+                self.assertEqual(adapter(image), expected)
+
+        build.assert_called_once_with(upstream.text_recognizer)
+        self.assertEqual(upstream.text_recognizer.call_count, 4)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("arena init failed", logs.output[0])
 
     def test_rapidocr_adapter_reports_classifier_hit_counts(self) -> None:
         class _FakeTextCls:

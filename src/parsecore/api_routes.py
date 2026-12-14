@@ -1150,11 +1150,28 @@ class ApiRoutes:
                 status_code=400,
             )
         run_id = str(payload.get("parse_run_id") or payload.get("run_id") or "").strip() or None
+        generation = payload.get("publication_generation")
+        if "publication_generation" in payload:
+            if type(generation) is not int or generation < 0:
+                return _error_response(
+                    request,
+                    code="invalid_publication_generation",
+                    message="publication_generation must be a non-negative integer",
+                    status_code=400,
+                )
+            if not run_id:
+                return _error_response(
+                    request,
+                    code="review_run_required",
+                    message="Specify the reviewed parse_run_id with publication_generation",
+                    status_code=400,
+                )
         try:
             result = runtime_obj.publish_reviewed_run(
                 doc_id=doc_id,
                 tenant_id=tenant_id,
                 parse_run_id=run_id,
+                expected_generation=generation,
                 reason=reason,
                 reviewer=reviewer,
             )

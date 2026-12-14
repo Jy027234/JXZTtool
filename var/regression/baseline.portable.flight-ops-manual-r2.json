@@ -1,0 +1,39 @@
+{
+  "config": "parsecore.toml",
+  "generated_at": "2026-04-25T14:25:43+0800",
+  "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+  "post_process_overrides": {
+    "strip_headers_footers": "default"
+  },
+  "fixtures": [
+    {
+      "fixture": "飞行运行手册第二版R2(2021-04-06）.pdf",
+      "fixture_relative_path": "飞行运行手册第二版R2(2021-04-06）.pdf",
+      "fixture_name": "飞行运行手册第二版R2(2021-04-06）.pdf",
+      "elapsed_s": 51.767,
+      "block_counts": {
+        "total": 1866,
+        "paragraph": 1792,
+        "table": 73,
+        "chunks": 1866
+      },
+      "quality": {
+        "total_blocks": 1866,
+        "page_count": 573,
+        "median_block_length": 87.5,
+        "very_short_ratio": 0.01714898177920686,
+        "suspected_header_footer_total": 3,
+        "numeric_heavy_total": 7,
+        "long_block_total": 2
+      },
+      "layout_signals": {
+        "pages_with_layout_metadata": 573,
+        "multi_column_pages": 0,
+        "header_footer_stripped_pages": 0,
+        "header_footer_stripped_blocks": 0
+      },
+      "fixture_sha256": "f4c9e33652d4add352580bd0d00a089f69ff86ed77fe8335a5a661455e96bd3b",
+      "fixture_size_bytes": 11480302
+    }
+  ]
+}

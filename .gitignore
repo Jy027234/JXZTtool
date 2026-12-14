@@ -22,6 +22,12 @@ var/regression/*
 !var/regression/baseline.project609.609b25b.json
 !var/regression/suite.project609.json
 !var/regression/suite.fast.json
+!var/regression/suite.full.json
+!var/regression/suite.perf.json
+!var/regression/baseline.portable.25-51-06.json
+!var/regression/baseline.portable.flight-ops-manual-r2.json
+!var/regression/baseline.portable.27-81-17.json
+!var/regression/baseline.portable.cmm-32-48-21.json
 !var/regression/evidence.native-preservation-20261007.json
 !var/regression/baseline.native-preservation-20261007.default.json
 !var/regression/baseline.native-preservation-20261007.table.json
