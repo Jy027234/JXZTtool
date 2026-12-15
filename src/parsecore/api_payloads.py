@@ -4270,6 +4270,7 @@ def _quality_signals(
                     page_number=page_number,
                 )
             )
+        failed_regions = page.get("ocr_region_failures")
         if page.get("ocr_error_reasons"):
             signals.append(
                 _quality_signal(
@@ -4277,7 +4278,20 @@ def _quality_signals(
                     severity="error",
                     message="OCR failed for this page",
                     page_number=page_number,
-                    detail={"reasons": page.get("ocr_error_reasons")},
+                    detail={
+                        "reasons": page.get("ocr_error_reasons"),
+                        **({"regions": failed_regions} if failed_regions else {}),
+                    },
+                )
+            )
+        elif failed_regions:
+            signals.append(
+                _quality_signal(
+                    code="ocr_partial",
+                    severity="warning",
+                    message="Some regions could not be recovered by OCR",
+                    page_number=page_number,
+                    detail={"regions": failed_regions},
                 )
             )
         reading_order_confidence = _optional_payload_float(page.get("reading_order_confidence"))
@@ -5154,6 +5168,8 @@ def _project_pages(blocks: tuple[Block, ...]) -> list[dict[str, Any]]:
         error_reason = block.metadata.get("ocr_error_reason")
         if isinstance(error_reason, str) and error_reason:
             signal["ocr_error_reasons"].add(error_reason)
+        if block.metadata.get("ocr_region_failures"):
+            signal["ocr_region_failures"] = block.metadata["ocr_region_failures"]
         native_tokens = block.metadata.get("native_text_token_count")
         if isinstance(native_tokens, int) and native_tokens >= 0:
             signal["native_text_token_count"] = max(int(signal["native_text_token_count"]), native_tokens)
@@ -5380,6 +5396,8 @@ def _project_pages(blocks: tuple[Block, ...]) -> list[dict[str, Any]]:
         error_reasons = sorted(sig.get("ocr_error_reasons", set()))
         if error_reasons:
             page_entry["ocr_error_reasons"] = error_reasons
+        if sig.get("ocr_region_failures"):
+            page_entry["ocr_region_failures"] = sig["ocr_region_failures"]
         native_tokens = int(sig.get("native_text_token_count", 0) or 0)
         final_tokens = int(sig.get("final_text_token_count", 0) or 0)
         reading_order_confidences = [

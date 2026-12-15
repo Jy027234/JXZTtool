@@ -1801,6 +1801,7 @@ class PdfTextParser(ParserAdapter):
         native_lines = _native_page_lines(page, table_bboxes=table_bboxes)
         # Only the lines that cannot be trusted, and never for an explicit
         # full-page OCR request: that one asks for the whole page.
+        targets: list[_PageTextLine] = []
         regions: list[tuple[float, float, float, float]] = []
         image_regions: list[tuple[float, float, float, float]] = []
         try:
@@ -1809,16 +1810,18 @@ class PdfTextParser(ParserAdapter):
         except (TypeError, ValueError):
             page_width = page_height = 0.0
         if not force_full_page:
-            ocr_detection_lines = [
-                line
-                for line in native_lines
+            targets = [
+                line for line in native_lines
                 if not _is_verified_pdf_symbol_line(page, line)
+                and _line_is_unusable(
+                    line,
+                    min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
+                    min_cid_char_ratio=self._ocr_bad_page_min_cid_char_ratio,
+                )
             ]
             regions = _ocr_enhancement_regions(
-                lines=ocr_detection_lines,
+                lines=targets,
                 table_bboxes=table_bboxes,
-                min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
-                min_cid_char_ratio=self._ocr_bad_page_min_cid_char_ratio,
                 page_width=page_width,
                 page_height=page_height,
             )
@@ -1856,6 +1859,9 @@ class PdfTextParser(ParserAdapter):
                 engine=engine,
                 regions=[*regions, *image_regions],
                 native_lines=native_lines,
+                target_lines=targets,
+                min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
+                min_cid_char_ratio=self._ocr_bad_page_min_cid_char_ratio,
                 resolution=self._ocr_render_resolution,
                 confidence_threshold=self._ocr_confidence_threshold,
                 merge_line_gap_ratio=self._ocr_merge_line_gap_ratio,
@@ -1914,6 +1920,7 @@ class PdfTextParser(ParserAdapter):
         timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
         if not text:
             return None, reason, ocr_error_reason or "empty_ocr_text", timings
+        timings.ocr_region_failures.clear()
         return text, reason, None, timings
 
     def parse(self, request: ParseRequest) -> Sequence[Block]:
@@ -2251,6 +2258,9 @@ class PdfTextParser(ParserAdapter):
                 }
             else:
                 paragraphs = self._page_paragraphs(page_text, boundary_refiner=boundary_refiner)
+            located_lines = _ocr_lines_by_paragraph(
+                paragraphs, getattr(page_layout, "ocr_lines", ()) or ()
+            )
             is_highlights_page = _is_highlights_page(paragraphs)
             paragraph_headings = [
                 _infer_pdf_structural_heading(paragraph)
@@ -2427,11 +2437,7 @@ class PdfTextParser(ParserAdapter):
                         and page_layout.ocr_acceptance_reason != "regions_enhanced"
                     ):
                         metadata["source_kind"] = "pdf_ocr_fallback"
-                    ocr_lines = _ocr_lines_for_paragraph(
-                        paragraph,
-                        page_layout,
-                        paragraph_index=item_index + 1,
-                    )
+                    ocr_lines = located_lines[item_index]
                     if ocr_lines:
                         metadata["lines"] = ocr_lines
                         line_sources = {
@@ -2654,6 +2660,8 @@ def _merge_cross_page_paragraph_blocks(blocks: Sequence[Block]) -> list[Block]:
             previous_start_page = _block_page(previous) or current_page
             metadata["page_span"] = [previous_start_page, current_page]
             metadata["cross_page_continuation"] = True
+            # A box on the first page cannot describe a multi-page paragraph.
+            metadata.pop("bbox", None)
             block_ids = list(metadata.get("merged_block_ids") or [previous.block_id])
             block_ids.append(block.block_id)
             metadata["merged_block_ids"] = block_ids
@@ -2685,6 +2693,9 @@ def _should_merge_cross_page_blocks(previous: Block, current: Block) -> bool:
     if previous.type != BlockType.PARAGRAPH or current.type != BlockType.PARAGRAPH:
         return False
     if previous.doc_id != current.doc_id:
+        return False
+    if current.metadata.get("ocr_region_failures") or current.metadata.get("ocr_error_reason"):
+        # Keep page-specific OCR diagnostics on the page that raised them.
         return False
     previous_page = _block_page(previous)
     current_page = _block_page(current)
@@ -5028,6 +5039,7 @@ class _PageLayout:
     ocr_acceptance_reason: str | None = None
     ocr_rejection_reason: str | None = None
     ocr_error_reason: str | None = None
+    ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
     ocr_lines: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_symbol_glyph_mappings: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_text_token_count: int = 0
@@ -5069,6 +5081,7 @@ class _OcrStageTimings:
     #: was nothing to enhance).  The caller uses this to keep a merged page's text
     #: out of the page OCR cache.
     regions_enhanced: int = 0
+    ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
 
 
 def _coerce_page_rotation(value: Any) -> int:
@@ -5847,6 +5860,7 @@ def _extract_pdfplumber_layout(
                         ocr_lines = _ocr_line_records_for_page(
                             getattr(ocr_timings, "ocr_lines", ()) or (),
                             page_number=index,
+                            page=page,
                         )
                         # Persist to cache for future runs.  A region-enhanced page
                         # is not cached: its text mixes the page's own lines with the
@@ -5923,6 +5937,7 @@ def _extract_pdfplumber_layout(
                     ocr_acceptance_reason=ocr_acceptance_reason,
                     ocr_rejection_reason=ocr_rejection_reason,
                     ocr_error_reason=ocr_error_reason,
+                    ocr_region_failures=getattr(ocr_timings, "ocr_region_failures", []),
                     ocr_lines=ocr_lines,
                     native_text_token_count=native_text_token_count,
                     final_text_token_count=final_text_token_count,
@@ -5976,6 +5991,8 @@ def _attach_page_layout_metadata(metadata: dict[str, Any], page_layout: _PageLay
         metadata["ocr_rejection_reason"] = _ocr_rejection_reason
     if page_layout.ocr_error_reason is not None:
         metadata["ocr_error_reason"] = page_layout.ocr_error_reason
+    if getattr(page_layout, "ocr_region_failures", None):
+        metadata["ocr_region_failures"] = page_layout.ocr_region_failures
     if page_layout.ocr_attempt_reason is not None and page_layout.ocr_fallback_reason is None:
         metadata["ocr_rejected"] = True
     metadata["native_text_token_count"] = int(getattr(page_layout, "native_text_token_count", 0))
@@ -6031,19 +6048,31 @@ def _ocr_line_records_for_page(
     lines: Sequence[Mapping[str, Any]],
     *,
     page_number: int,
+    page: Any = None,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     prefix = f"p{page_number}:"
+    used_ids: set[str] = set()
     for fallback_index, line in enumerate(lines, start=1):
         if not isinstance(line, Mapping):
             continue
         record = dict(line)
+        if page is not None and record.get("source_kind") == "pdf_native_text" and record.get("bbox"):
+            # A broken text layer can extend beyond the crop box. Keep the
+            # text for review without publishing an invisible highlight.
+            visible = _visible_ocr_regions(page, [record.pop("bbox")])
+            if visible:
+                record["bbox"] = visible[0]
         local_line_id = str(record.get("line_id") or f"ocr-l{fallback_index}")
         record["line_id"] = (
             local_line_id
             if local_line_id.startswith(prefix)
             else f"{prefix}{local_line_id}"
         )
+        # Each region starts its local numbering at one.
+        if record["line_id"] in used_ids:
+            record["line_id"] = f"{record['line_id']}:row{fallback_index}"
+        used_ids.add(record["line_id"])
         record["page_number"] = page_number
         records.append(record)
     return records
@@ -6053,43 +6082,47 @@ def _compact_ocr_locator_text(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or ""))
 
 
-def _ocr_lines_for_paragraph(
-    paragraph: str,
-    page_layout: _PageLayout,
-    *,
-    paragraph_index: int,
-) -> list[dict[str, Any]]:
-    lines = [
-        dict(line)
-        for line in getattr(page_layout, "ocr_lines", ()) or ()
-        if isinstance(line, Mapping)
-    ]
+def _ocr_lines_by_paragraph(
+    paragraphs: Sequence[str],
+    lines: Sequence[Mapping[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Match complete line runs. Repeated labels need page-order evidence."""
+
+    result: list[list[dict[str, Any]]] = [[] for _ in paragraphs]
     if not lines:
-        return []
-
-    paragraph_text = _compact_ocr_locator_text(paragraph)
-    if not paragraph_text:
-        return []
-    indexed = [
-        line
-        for line in lines
-        if line.get("paragraph_index") == paragraph_index
+        return result
+    records = [
+        dict(line) for line in lines
+        if isinstance(line, Mapping) and str(line.get("text") or "").strip()
     ]
-    indexed_text = _compact_ocr_locator_text(
-        " ".join(str(line.get("text") or "") for line in indexed)
-    )
-    if indexed and indexed_text == paragraph_text:
-        return indexed
+    texts = [_compact_ocr_locator_text(line["text"]) for line in records]
+    targets = [_compact_ocr_locator_text(p) for p in paragraphs]
+    source = "".join(texts)
+    boundaries = {0: 0}
+    offset = 0
+    for index, text in enumerate(texts, 1):
+        offset += len(text)
+        boundaries[offset] = index
 
-    matched = [
-        line
-        for line in lines
-        if _compact_ocr_locator_text(line.get("text"))
-        and _compact_ocr_locator_text(line.get("text")) in paragraph_text
-    ]
-    if matched:
-        return matched
-    return indexed
+    body = "".join(targets)
+    aligned = source == body
+    offset = 0
+    for index, target in enumerate(targets):
+        if not target:
+            continue
+        if aligned:
+            start = offset
+            offset += len(target)
+        else:
+            # Stripping or reordering can invalidate paragraph indices. A
+            # fragment or ambiguous match must fall back to page precision.
+            start = source.find(target)
+            if start < 0 or source.find(target, start + 1) >= 0 or body.count(target) > 1:
+                continue
+        end = start + len(target)
+        if start in boundaries and end in boundaries:
+            result[index] = records[boundaries[start]:boundaries[end]]
+    return result
 
 
 def _bbox_union_from_line_records(
@@ -6716,10 +6749,10 @@ def _ocr_enhancement_regions(
     *,
     lines: Sequence[_PageTextLine],
     table_bboxes: Sequence[tuple[float, float, float, float]],
-    min_cid_tokens: int,
-    min_cid_char_ratio: float,
     page_width: float,
     page_height: float,
+    min_cid_tokens: int | None = None,
+    min_cid_char_ratio: float | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """The parts of a mixed page that actually need OCR.
 
@@ -6729,15 +6762,14 @@ def _ocr_enhancement_regions(
     page flow.
     """
 
-    unusable = [
-        line
-        for line in lines
-        if _line_is_unusable(
-            line,
-            min_cid_tokens=min_cid_tokens,
-            min_cid_char_ratio=min_cid_char_ratio,
-        )
-    ]
+    unusable = lines
+    if min_cid_tokens is not None and min_cid_char_ratio is not None:
+        unusable = [
+            line for line in lines
+            if _line_is_unusable(
+                line, min_cid_tokens=min_cid_tokens, min_cid_char_ratio=min_cid_char_ratio
+            )
+        ]
     if not unusable:
         return []
     heights = [max(1.0, (line.bottom or line.top) - line.top) for line in unusable]
@@ -7129,6 +7161,9 @@ def _enhance_page_regions(
     engine: Any,
     regions: Sequence[tuple[float, float, float, float]],
     native_lines: Sequence[_PageTextLine],
+    target_lines: Sequence[_PageTextLine],
+    min_cid_tokens: int,
+    min_cid_char_ratio: float,
     resolution: int,
     confidence_threshold: float,
     merge_line_gap_ratio: float,
@@ -7144,6 +7179,7 @@ def _enhance_page_regions(
 
     merged_records: list[dict[str, Any]] = []
     replaced: list[_PageTextLine] = []
+    target_ids = {id(line) for line in target_lines}
     failure: str | None = None
     enhanced = 0
     for region in regions:
@@ -7156,19 +7192,55 @@ def _enhance_page_regions(
             merge_line_gap_ratio=merge_line_gap_ratio,
             timings=timings,
         )
-        if error is not None:
+        if error is not None or not records:
+            timings.ocr_region_failures.append(
+                {"bbox": list(region), "reason": error or "empty_ocr_text"}
+            )
             failure = failure or error
             continue
-        if not records:
-            continue
-        enhanced += 1
         from_picture = any(_boxes_overlap(region, image_region) for image_region in image_regions)
         if from_picture:
             records = [
                 dict(record, source_kind="pdf_ocr_image_region") for record in records
             ]
         else:
-            replaced.extend(_lines_intersecting(native_lines, region))
+            # A band can straddle good text. A recognized row only provides
+            # replacement evidence for the bad line at its own location.
+            band = _lines_intersecting(native_lines, region)
+            recovered = set()
+            located = []
+            for record in records:
+                if detect_page_garble_reason(
+                    record["text"], min_cid_tokens=min_cid_tokens,
+                    min_cid_char_ratio=min_cid_char_ratio,
+                ) in {"cid_dense", "pdf_name_dense", "control_char_dense", "low_printable_ratio"}:
+                    continue
+                x0, top, x1, bottom = record["bbox"]
+                center = (top + bottom) / 2
+                matches = [
+                    line for line in band
+                    if line.top <= center < line.bottom and x0 < line.x1 and x1 > line.x0
+                ]
+                if matches and all(id(line) not in target_ids for line in matches):
+                    continue
+                # OCR can also find text in a gap in the native layer. Keep
+                # that text without using it to remove a neighbouring line.
+                located.append(record)
+                recovered.update(id(line) for line in matches if id(line) in target_ids)
+            for line in band:
+                if id(line) not in target_ids:
+                    continue
+                if id(line) in recovered:
+                    replaced.append(line)
+                else:
+                    timings.ocr_region_failures.append({
+                        "bbox": [line.x0, line.top, line.x1, line.bottom],
+                        "reason": "unrecovered_text",
+                    })
+            records = located
+        if not records:
+            continue
+        enhanced += 1
         merged_records.extend(records)
     if not merged_records:
         return None, failure

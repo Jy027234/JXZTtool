@@ -17,7 +17,7 @@ import re
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Mapping, Sequence
@@ -32,6 +32,7 @@ from parsecore.api_payloads import _document_projection  # noqa: E402
 from parsecore.bootstrap import build_runtime  # noqa: E402
 from parsecore.models import ParseRequest  # noqa: E402
 from parsecore.pdf_parts import create_pdf_part_file  # noqa: E402
+from parsecore.quality import _block_page_span, evaluate_blocks  # noqa: E402
 from parsecore.stubs import FakeEmbeddingProvider  # noqa: E402
 
 
@@ -146,20 +147,82 @@ def _block_page_numbers(block: Any) -> tuple[int, ...]:
     metadata = getattr(block, "metadata", None)
     if not isinstance(metadata, Mapping):
         return tuple()
-    values: list[int] = []
-    for key in ("page", "page_number", "page_start", "page_end"):
-        page = _page_number(metadata.get(key))
-        if page is not None:
-            values.append(page)
-    page_span = metadata.get("page_span")
-    if isinstance(page_span, Mapping):
-        for key in ("start", "end", "page_start", "page_end"):
-            page = _page_number(page_span.get(key))
-            if page is not None:
-                values.append(page)
-    elif isinstance(page_span, Sequence) and not isinstance(page_span, (str, bytes)):
-        values.extend(page for page in (_page_number(item) for item in page_span) if page is not None)
-    return tuple(sorted(set(values)))
+    if not any(metadata.get(key) is not None for key in ("page", "page_number", "page_span", "page_end")):
+        page_start = _page_number(metadata.get("page_start"))
+        return (page_start,) if page_start is not None else tuple()
+    _, start, end = _block_page_span(block)
+    if start <= 0 or end <= 0:
+        return tuple()
+    return tuple(range(start, end + 1))
+
+
+def _block_home_page_number(block: Any) -> int | None:
+    metadata = getattr(block, "metadata", None)
+    if not isinstance(metadata, Mapping):
+        return 1
+    return next(
+        (
+            page
+            for key in ("page", "page_number")
+            if (page := _page_number(metadata.get(key))) is not None
+        ),
+        1,
+    )
+
+
+def _offset_page_value(value: Any, *, offset: int) -> Any:
+    page_number = _page_number(value)
+    return page_number + offset if page_number is not None else value
+
+
+def _offset_page_span(value: Any, *, offset: int) -> Any:
+    if isinstance(value, Mapping):
+        shifted = dict(value)
+        for key in ("start", "end", "page_start", "page_end", "page_number", "page"):
+            if key in shifted:
+                shifted[key] = _offset_page_value(shifted[key], offset=offset)
+        return shifted
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return [_offset_page_value(item, offset=offset) for item in value]
+    return value
+
+
+def _offset_page_records(value: Any, *, offset: int) -> Any:
+    if not isinstance(value, (list, tuple)):
+        return value
+    shifted_records = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            shifted_records.append(item)
+            continue
+        shifted = dict(item)
+        for key in ("page_number", "page"):
+            if key in shifted:
+                shifted[key] = _offset_page_value(shifted[key], offset=offset)
+        shifted_records.append(shifted)
+    return shifted_records
+
+
+def _offset_pdf_part_blocks(blocks: Sequence[Any], *, page_offset: int) -> tuple[Any, ...]:
+    """Translate parser-local page coordinates to source PDF page numbers."""
+
+    if page_offset <= 0:
+        return tuple(blocks)
+    normalized: list[Any] = []
+    for block in blocks:
+        metadata = dict(getattr(block, "metadata", {}) or {})
+        for key in ("page", "page_number", "page_start", "page_end"):
+            if key in metadata:
+                metadata[key] = _offset_page_value(metadata[key], offset=page_offset)
+        if "page_span" in metadata:
+            metadata["page_span"] = _offset_page_span(metadata["page_span"], offset=page_offset)
+        for key in ("lines", "words", "source_regions"):
+            if key in metadata:
+                metadata[key] = _offset_page_records(metadata[key], offset=page_offset)
+        if "source_region" in metadata:
+            metadata["source_region"] = _offset_page_span(metadata["source_region"], offset=page_offset)
+        normalized.append(replace(block, metadata=metadata))
+    return tuple(normalized)
 
 
 def traceability_metrics(blocks: Sequence[Any], chunks: Sequence[Any]) -> dict[str, Any]:
@@ -206,7 +269,155 @@ def _coverage_gap(page: Mapping[str, Any]) -> bool:
     )
 
 
-def _coverage_metrics(pages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _page_evidence_diagnostics(
+    blocks: Sequence[Any],
+    pages: Sequence[Mapping[str, Any]],
+    *,
+    expected_page_numbers: Sequence[int],
+    emitted_page_numbers: set[int],
+    source_pdf_page_count: int | None,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """Separate IR span coverage from source evidence on each physical page."""
+
+    report = evaluate_blocks(blocks)
+    home_pages = set(report.block_home_page_numbers)
+    span_pages = set(report.span_covered_page_numbers)
+    content_pages = set(report.content_evidence_page_numbers)
+    figure_pages = set(report.figure_page_numbers)
+    ocr_failed_pages: set[int] = set()
+    blank_pages: set[int] = set()
+    probes: dict[int, Mapping[str, Any]] = {}
+    for page in pages:
+        page_number = _page_number(page.get("page_number"))
+        if page_number is None:
+            continue
+        probe = page.get("page_probe")
+        if isinstance(probe, Mapping):
+            probes[page_number] = probe
+            if str(probe.get("status") or "") == "empty":
+                blank_pages.add(page_number)
+        if str(page.get("missing_reason") or "") == "page_without_extractable_content":
+            blank_pages.add(page_number)
+    for block in blocks:
+        metadata = getattr(block, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            continue
+        page_number = _block_home_page_number(block)
+        if metadata.get("ocr_error_reason") or metadata.get("missing_reason") == "ocr_empty_text":
+            ocr_failed_pages.add(page_number)
+        if metadata.get("missing_reason") == "page_without_extractable_content":
+            blank_pages.add(page_number)
+
+    scope_pages = set(expected_page_numbers) or {
+        page
+        for row in pages
+        if (page := _page_number(row.get("page_number"))) is not None
+    }
+    figure_only_pages = (figure_pages - content_pages) & scope_pages
+    no_valid_evidence_pages = scope_pages - set(report.source_evidence_page_numbers)
+    missing_pages = scope_pages - emitted_page_numbers
+    if source_pdf_page_count is not None:
+        source_page_not_emitted_pages = {
+            page
+            for page in missing_pages
+            if str((probes.get(page) or {}).get("status") or "") == "extractable"
+        }
+    else:
+        source_page_not_emitted_pages = missing_pages - blank_pages - ocr_failed_pages
+    span_only_pages = set(report.span_only_page_numbers) & scope_pages
+    row_by_page = {
+        page_number: row
+        for row in pages
+        if (page_number := _page_number(row.get("page_number"))) is not None
+    }
+    diagnostics_by_page: dict[int, dict[str, Any]] = {}
+    for page_number in sorted(scope_pages | set(row_by_page)):
+        has_content = page_number in content_pages
+        has_figure = page_number in figure_pages
+        is_blank = page_number in blank_pages
+        is_ocr_failed = page_number in ocr_failed_pages
+        is_missing = page_number in source_page_not_emitted_pages
+        is_span_only = page_number in span_only_pages
+        codes: list[str] = []
+        if is_blank:
+            codes.append("blank_page")
+        if is_ocr_failed:
+            codes.append("ocr_failed")
+        if page_number in figure_only_pages:
+            codes.append("figure_only_page")
+        if not has_content and not has_figure:
+            codes.append("no_valid_source_evidence")
+        if is_missing:
+            codes.append("source_page_not_emitted")
+        if is_span_only:
+            codes.append("span_only_coverage")
+        if has_content:
+            codes.append("content_evidence")
+        if has_figure and not has_content:
+            page_status = "figure_only_page"
+        elif has_content:
+            page_status = "content_evidence"
+        elif is_blank:
+            page_status = "blank_page"
+        elif is_ocr_failed:
+            page_status = "ocr_failed"
+        elif is_missing:
+            page_status = "source_page_not_emitted"
+        elif is_span_only:
+            page_status = "span_only_coverage"
+        else:
+            page_status = "no_valid_source_evidence"
+        row = row_by_page.get(page_number, {})
+        diagnostics_by_page[page_number] = {
+            "page_status": page_status,
+            "diagnostic_codes": codes,
+            "block_home_page": page_number in home_pages,
+            "span_covered": page_number in span_pages,
+            "content_evidence": has_content,
+            "figure_evidence": has_figure,
+            "source_page_emitted": page_number in emitted_page_numbers,
+            **(
+                {"page_probe": dict(probes.get(page_number) or row.get("page_probe") or {})}
+                if probes.get(page_number) or row.get("page_probe")
+                else {}
+            ),
+        }
+
+    scoped_home_pages = home_pages & scope_pages
+    scoped_span_pages = span_pages & scope_pages
+    scoped_content_pages = content_pages & scope_pages
+    scoped_figure_pages = figure_pages & scope_pages
+    summary = {
+        "page_quality": {
+            "source_pdf_page_count": source_pdf_page_count,
+            "block_home_page_count": len(scoped_home_pages),
+            "span_covered_page_count": len(scoped_span_pages),
+            "cross_page_block_count": report.cross_page_block_count,
+            "cross_page_coverage_page_count": len(
+                set(report.cross_page_coverage_page_numbers) & scope_pages
+            ),
+            "content_evidence_page_count": len(scoped_content_pages),
+            "source_evidence_page_count": len(
+                set(report.source_evidence_page_numbers) & scope_pages
+            ),
+            "figure_page_count": len(scoped_figure_pages),
+            "pages_without_content_evidence": sorted(scope_pages - scoped_content_pages),
+            "uncovered_source_page_numbers": sorted(scope_pages - scoped_span_pages),
+        },
+        "diagnostics": {
+            "blank_page_numbers": sorted(blank_pages & scope_pages),
+            "figure_only_page_numbers": sorted(figure_only_pages),
+            "ocr_failed_page_numbers": sorted(ocr_failed_pages & scope_pages),
+            "no_valid_source_evidence_page_numbers": sorted(no_valid_evidence_pages),
+            "source_page_not_emitted_page_numbers": sorted(source_page_not_emitted_pages),
+        },
+    }
+    return diagnostics_by_page, summary
+
+
+def _coverage_metrics(
+    pages: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
     missing_reasons = Counter(
         str(page.get("missing_reason") or "")
         for page in pages
@@ -400,7 +611,9 @@ def _audit_one(
                 quota_units=1,
             )
         )
+        blocks = _offset_pdf_part_blocks(outcome.blocks, page_offset=page_offset)
         snapshot = _snapshot(runtime, outcome)
+        snapshot["blocks"] = blocks
         full = _document_projection(snapshot, projection="full")
         coverage = _document_projection(snapshot, projection="coverage")
         emitted_coverage_pages = [
@@ -419,6 +632,7 @@ def _audit_one(
             for page in emitted_coverage_pages
             if (page_number := _page_number(page.get("page_number"))) is not None
         }
+        source_pdf_page_count = _pdf_page_count(spec.path)
         missing_page_numbers = [
             page_number for page_number in expected_page_numbers if page_number not in emitted_page_numbers
         ]
@@ -473,10 +687,21 @@ def _audit_one(
                     "page_probe": page_probe,
                 }
             )
+        page_diagnostics, page_diagnostic_summary = _page_evidence_diagnostics(
+            blocks,
+            coverage_pages,
+            expected_page_numbers=expected_page_numbers,
+            emitted_page_numbers=emitted_page_numbers,
+            source_pdf_page_count=source_pdf_page_count,
+        )
+        for page in coverage_pages:
+            page_number = _page_number(page.get("page_number"))
+            if page_number is not None and page_number in page_diagnostics:
+                page.update(page_diagnostics[page_number])
         full_path = full_dir / f"{_safe_name(spec.sample_id)}.json"
         full_path.write_text(json.dumps(full, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         coverage_metrics = _coverage_metrics(coverage_pages)
-        traceability = traceability_metrics(outcome.blocks, outcome.chunks)
+        traceability = traceability_metrics(blocks, outcome.chunks)
         elapsed_s = round(time.perf_counter() - started, 3)
         quality_signals = [
             item
@@ -492,10 +717,18 @@ def _audit_one(
             "emitted_page_count": len(emitted_coverage_pages),
             "requested_page_count": len(expected_page_numbers),
             "missing_page_numbers": missing_page_numbers,
-            "block_count": len(outcome.blocks),
+            "page_coverage": page_diagnostic_summary,
+            "block_count": len(blocks),
             "chunk_count": len(outcome.chunks),
-            "table_count": sum(1 for block in outcome.blocks if str(getattr(getattr(block, "type", None), "value", getattr(block, "type", ""))) == "table"),
-            "figure_count": sum(1 for block in outcome.blocks if str(getattr(getattr(block, "type", None), "value", getattr(block, "type", ""))) == "figure"),
+            "table_count": sum(1 for block in blocks if str(getattr(getattr(block, "type", None), "value", getattr(block, "type", ""))) == "table"),
+            "figure_count": sum(
+                1
+                for block in blocks
+                if (
+                    str(getattr(getattr(block, "type", None), "value", getattr(block, "type", ""))) == "image"
+                    or str((getattr(block, "metadata", None) or {}).get("semantic_role") or "").lower() == "image"
+                )
+            ),
             "full_projection": str(full_path),
             "quality_signal_count": len(quality_signals),
             "quality_signal_codes": sorted(

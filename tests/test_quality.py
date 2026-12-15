@@ -64,6 +64,72 @@ class StructuralAuditArtifactQualityTests(unittest.TestCase):
         self.assertEqual(empty_page.block_count, 0)
         self.assertEqual(empty_page.very_short_ratio, 0.0)
 
+    def test_cross_page_span_does_not_turn_every_table_page_into_content_evidence(self) -> None:
+        blocks = [
+            Block(
+                block_id="blk-table",
+                doc_id="doc-cross-page",
+                type=BlockType.TABLE,
+                content="Table body",
+                metadata={
+                    "page": 4,
+                    "page_span": [4, 6],
+                    "cells": [["Header"], ["Value"]],
+                },
+            ),
+            Block(
+                block_id="blk-paragraph",
+                doc_id="doc-cross-page",
+                type=BlockType.PARAGRAPH,
+                content="Continues on the next page",
+                metadata={
+                    "page": 4,
+                    "page_span": [4, 5],
+                    "lines": [{"page_number": 5, "text": "Continues on the next page"}],
+                },
+            ),
+        ]
+
+        report = evaluate_blocks(blocks, source_pdf_page_count=6)
+
+        # Historical page_count remains based on block home pages.
+        self.assertEqual(report.page_count, 1)
+        self.assertEqual(report.block_home_page_count, 1)
+        self.assertEqual(report.block_home_page_numbers, (4,))
+        self.assertEqual(report.span_covered_page_count, 3)
+        self.assertEqual(report.span_covered_page_numbers, (4, 5, 6))
+        self.assertEqual(report.cross_page_block_count, 2)
+        self.assertEqual(report.cross_page_coverage_page_count, 2)
+        self.assertEqual(report.content_evidence_page_numbers, (4, 5))
+        self.assertEqual(report.span_only_page_numbers, (6,))
+        self.assertEqual(report.pages_without_content_evidence, (1, 2, 3, 6))
+        self.assertEqual(report.uncovered_source_page_numbers, (1, 2, 3))
+
+    def test_automatic_title_and_image_placeholder_are_not_body_evidence(self) -> None:
+        blocks = [
+            Block(
+                block_id="doc-title",
+                doc_id="doc-title",
+                type=BlockType.TITLE,
+                content="input-file.pdf",
+                metadata={"page": 1, "semantic_role": "title"},
+            ),
+            Block(
+                block_id="blk-figure",
+                doc_id="doc-title",
+                type=BlockType.IMAGE,
+                content="figure",
+                metadata={"page": 2, "semantic_role": "image"},
+            ),
+        ]
+
+        report = evaluate_blocks(blocks, source_pdf_page_count=2)
+
+        self.assertEqual(report.content_evidence_page_numbers, ())
+        self.assertEqual(report.figure_page_numbers, (2,))
+        self.assertEqual(report.source_evidence_page_count, 1)
+        self.assertEqual(report.pages_without_content_evidence, (1, 2))
+
     def test_structure_quality_separates_audit_artifacts_from_noise(self) -> None:
         items = (
             DocumentArtifactItem(

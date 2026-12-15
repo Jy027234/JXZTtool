@@ -291,6 +291,29 @@ fast profile 当前覆盖以下基线样本：
 3. `sample-25-51-06` 继续保留在 `slow/full` 窗口；`sample-27-81-17` 与 `sample-cmm-32-48-21-ocr` 已拆到独立 `perf` 窗口，继续沿用 baseline/tooling 口径
 4. 布局/OCR 重样本现通过 `tools/regression_baseline.py check-suite --suite var/regression/suite.perf.json` 单独纳入性能跟踪窗口观察
 
+### 跨文档正文回归
+
+在仓库根目录设置 `PARSECORE_REGRESSION_FIXTURE_ROOT` 指向本机样本目录，再运行
+
+```powershell
+python tools/body_regression.py --out tmp/body-regression.json
+```
+
+该命令单独运行，不改变 fast、Full 和 Perf 的阈值。它核对已登记的源文件指纹，临时抽取单页，使用本地 PDF 解析器和 RapidOCR，绕过整文档与页级 OCR 缓存。退出码 0 表示所选窗口通过，1 表示存在失败项，2 表示未验证。缺样本或指纹不一致时不会标记为通过。报告只保留文档标识、原页码、检查数量和问题位置，不写入正文。
+
+[窗口配置](../fixtures/provider-evaluation/body-windows.json) 复用已有原页标注中的 `orderedAnchors`。锚点序号从 0 开始，`words` 按空白切词后取左闭右开区间，用来选取经过原页核对的片段。默认每个锚点应出现一次，多次出现时用 `counts` 指定次数。检查忽略空白和大小写，按正文块统计出现次数与首次出现顺序。标题文件名、表格和图示文字不能弥补正文缺失。
+
+| 资料 | 物理页 | 核对重点 |
+| --- | --- | --- |
+| 297 页 CMM | 34、264 | 层级编号、零件号与后续正文分隔 |
+| 飞行运行手册 | 256、319 | 中文条款、数值单位与相邻标题分隔 |
+| 45 页 OCR 手册 | 16、30 | 识别确实生效，编号和指定正文片段可定位 |
+| SAP 指南 | 48、64、246、286 | 操作步骤的顺序与次数、图文块排列 |
+
+窗口通过仅证明选中的片段与结构符合预期。跨页续段、真实缺页和全文分块漂移需要结合整份 PDF 的覆盖诊断。历史 `page_count` 仍按块主页统计，`source_pdf_page_count` 取自源文件，`span_covered_page_count` 按跨度去重。跨度内只有页码且缺少文字、图表或行来源的页面需要另行核对。
+
+区域识别成功但仍有未恢复的区域时，查看 `ocr_partial` 警告及对应页的 `ocr_region_failures`。每条记录包含裁剪框或未恢复行的 `bbox` 和 `reason`。整页识别失败继续使用 `ocr_failed`。跨页正文按行保留来源页与坐标，无法唯一对齐时只给出页级范围。
+
 ### 性能风险
 
 - 当前最明显的长尾风险集中在 `sample-cmm-32-48-21-ocr`。

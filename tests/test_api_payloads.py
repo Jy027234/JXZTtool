@@ -16,6 +16,7 @@ from parsecore.api_payloads import (
     _table_unit_hint,
 )
 from parsecore.models import Block, BlockType, Chunk, ParseJobState, SemanticRole
+from parsecore.parsers import _merge_cross_page_paragraph_blocks
 
 
 class TableUnitAndFootnoteTests(unittest.TestCase):
@@ -257,6 +258,32 @@ class DocumentProjectionQualitySignalTests(unittest.TestCase):
         self.assertEqual(ir["blocks"][0]["lines"], [expected_source_line])
         self.assertEqual(reader["blocks"][0]["lines"], [expected_source_line])
         self.assertEqual(reader["blocks"][0]["bbox"], [10.0, 20.0, 80.0, 36.0])
+
+    def test_cross_page_body_has_per_line_regions_but_no_single_page_bbox(self) -> None:
+        job = SimpleNamespace(job_id="job", doc_id="doc", state=ParseJobState.DONE,
+                              media_type="application/pdf", options={})
+        blocks = [Block(block_id="title", doc_id="doc", type=BlockType.TITLE,
+                        content="Title", metadata={"page": 1})]
+        for page, y, text in [(2, 700, "The first part of the sentence,"),
+                              (3, 20, "and the remaining words.")]:
+            bbox = (10, y, 250, y + 12)
+            line = {"line_id": f"p{page}:1", "page_number": page, "text": text, "bbox": bbox,
+                    "source_kind": "pdf_ocr_fallback"}
+            blocks.append(Block(block_id=f"b{page}", doc_id="doc", type=BlockType.PARAGRAPH,
+                                content=text, metadata={"page": page, "lines": [line], "bbox": bbox}))
+        merged = _merge_cross_page_paragraph_blocks(blocks)
+        self.assertEqual(len(merged), 2)
+        snapshot = {"job": job, "doc_id": "doc", "blocks": tuple(merged), "chunks": ()}
+        for projection in ("ir", "reader"):
+            result = _document_projection(snapshot, projection=projection)
+            body = next(b for b in result["blocks"] if b["page_number"] == 2)
+            if projection == "reader":
+                self.assertEqual(body["source_block_ids"], ["b2"])
+            else:
+                self.assertEqual(body["block_id"], "b2")
+            self.assertEqual(body["page_span"], [2, 3])
+            self.assertIsNone(body.get("bbox"))
+            self.assertEqual([(l["page_number"], l["bbox"][1]) for l in body["lines"]], [(2, 700), (3, 20)])
 
     def test_reader_text_preserves_regulatory_hierarchy_and_joins_continuations(self) -> None:
         text = (

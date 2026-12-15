@@ -1,0 +1,37 @@
+{
+  "documents": [
+    {
+      "document_id": "ordinary-pdf",
+      "baseline": "baseline.native-preservation-20261007.default.json",
+      "windows": [
+        {"page": 34, "anchors": [1, 2], "separate": true},
+        {"page": 264, "anchors": [1, 2], "separate": true}
+      ]
+    },
+    {
+      "document_id": "multi-column-pdf",
+      "baseline": "baseline.portable.flight-ops-manual-r2.json",
+      "windows": [
+        {"page": 256, "anchors": [1, 2], "separate": true},
+        {"page": 319, "anchors": [1, 2], "separate": true}
+      ]
+    },
+    {
+      "document_id": "table-heavy-pdf",
+      "baseline": "baseline.portable.25-51-06.json",
+      "windows": [
+        {"page": 16, "anchors": [0, {"index": 2, "words": [1, 14]}], "separate": true, "ocr": true},
+        {"page": 30, "anchors": [{"index": 0, "words": [1, 6]}, {"index": 2, "words": [0, 6]}], "separate": true, "ocr": true}
+      ]
+    },
+    {
+      "document_id": "sap-web-client",
+      "windows": [
+        {"page": 48, "kinds": ["image", "paragraph", "image", "paragraph"]},
+        {"page": 64},
+        {"page": 246, "counts": [1, 1, 3, 2, 1, 1, 1, 1]},
+        {"page": 286, "counts": [2, 1, 1], "kinds": ["paragraph", "image", "paragraph"]}
+      ]
+    }
+  ]
+}

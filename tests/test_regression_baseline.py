@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from parsecore.models import Block, BlockType, Chunk, SemanticRole
+from parsecore.quality import evaluate_blocks
 from tools import corpus_manifest, regression_baseline
 
 
@@ -84,6 +85,59 @@ class RegressionBaselineTests(unittest.TestCase):
 
         self.assertEqual(record["fixture_sha256"], hashlib.sha256(b"pdf").hexdigest())
         self.assertEqual(record["fixture_size_bytes"], 3)
+
+    def test_page_coverage_metrics_are_additive_to_legacy_baselines(self) -> None:
+        report = evaluate_blocks(
+            [
+                Block(
+                    block_id="blk-cross",
+                    doc_id="doc-baseline",
+                    type=BlockType.PARAGRAPH,
+                    content="Source paragraph",
+                    metadata={"page": 4, "page_span": [4, 6]},
+                )
+            ],
+            source_pdf_page_count=6,
+        )
+        candidate_quality = regression_baseline._report_to_dict(report, top_pages=1)
+        legacy_baseline = {
+            "block_counts": {"total": 1},
+            "quality": {
+                "page_count": 1,
+                "very_short_ratio": 0.0,
+                "numeric_heavy_total": 0,
+                "suspected_header_footer_total": 0,
+            },
+        }
+        candidate = {
+            "block_counts": {"total": 1},
+            "quality": candidate_quality,
+            "embedding_quality": {"embedded_chunk_ratio": 0.0},
+        }
+        args = argparse.Namespace(
+            max_very_short_delta=0.01,
+            max_page_count_delta=0,
+            max_numeric_heavy_delta=0,
+            max_header_footer_delta=0,
+            max_block_count_delta_pct=0.05,
+            max_embedded_chunk_ratio_drop=0.05,
+        )
+
+        failures = regression_baseline._check_drift(
+            name="legacy-sample",
+            baseline=legacy_baseline,
+            candidate=candidate,
+            args=args,
+        )
+
+        self.assertEqual(failures, [])
+        self.assertEqual(candidate_quality["source_pdf_page_count"], 6)
+        self.assertEqual(candidate_quality["block_home_page_count"], 1)
+        self.assertEqual(candidate_quality["span_covered_page_count"], 3)
+        self.assertEqual(candidate_quality["cross_page_coverage_page_count"], 2)
+        self.assertEqual(candidate_quality["uncovered_source_page_numbers"], [1, 2, 3])
+        self.assertNotIn("block_home_page_numbers", candidate_quality)
+        self.assertNotIn("Source paragraph", json.dumps(candidate_quality))
 
     def test_resolve_fixture_entry_path_prefers_portable_fixture_root(self) -> None:
         with TemporaryDirectory() as temp_dir:

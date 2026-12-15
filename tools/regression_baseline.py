@@ -147,6 +147,18 @@ def _report_to_dict(report: StructuralQualityReport, *, top_pages: int) -> dict[
     return {
         "total_blocks": report.total_blocks,
         "page_count": report.page_count,
+        "source_pdf_page_count": report.source_pdf_page_count,
+        "block_home_page_count": report.block_home_page_count,
+        "span_covered_page_count": report.span_covered_page_count,
+        "cross_page_block_count": report.cross_page_block_count,
+        "cross_page_coverage_page_count": report.cross_page_coverage_page_count,
+        "span_only_page_count": report.span_only_page_count,
+        "content_evidence_page_count": report.content_evidence_page_count,
+        "source_evidence_page_count": report.source_evidence_page_count,
+        "figure_page_count": report.figure_page_count,
+        "span_only_page_numbers": list(report.span_only_page_numbers),
+        "pages_without_content_evidence": list(report.pages_without_content_evidence),
+        "uncovered_source_page_numbers": list(report.uncovered_source_page_numbers),
         "median_block_length": report.median_block_length,
         "very_short_ratio": report.very_short_ratio,
         "suspected_header_footer_total": report.suspected_header_footer_total,
@@ -154,6 +166,19 @@ def _report_to_dict(report: StructuralQualityReport, *, top_pages: int) -> dict[
         "long_block_total": report.long_block_total,
         "noisy_pages": noisy,
     }
+
+
+def _source_pdf_page_count(path: Path) -> int | None:
+    """Return physical PDF pages when the local reader can inspect the file."""
+
+    if path.suffix.casefold() != ".pdf":
+        return None
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(str(path)).pages)
+    except Exception:  # pragma: no cover - damaged/unsupported PDFs
+        return None
 
 
 def _layout_signals_to_dict(layout_signals: Any, *, top_pages: int) -> dict[str, Any]:
@@ -479,7 +504,10 @@ def _run_one(
             heartbeat_thread.join(timeout=1.0)
     elapsed_s = round(time.monotonic() - started, 3)
     print(f"[run] {fixture.name}: parsing finished in {elapsed_s:.1f}s", flush=True)
-    quality = evaluate_blocks(outcome.blocks)
+    quality = evaluate_blocks(
+        outcome.blocks,
+        source_pdf_page_count=_source_pdf_page_count(fixture),
+    )
     layout_signals = evaluate_layout_signals(outcome.blocks)
     embedding_quality = evaluate_chunk_embeddings(outcome.chunks)
     # A warning run can be sealed while the formal reader still serves OLD.
@@ -677,6 +705,11 @@ def _cmd_save(args: argparse.Namespace) -> int:
             f"[save] {fixture['fixture_name']}"
             f" blocks={fixture['block_counts']['total']}"
             f" pages={q['page_count']}"
+            f" source_pdf_pages={q.get('source_pdf_page_count')}"
+            f" block_home_pages={q.get('block_home_page_count', q['page_count'])}"
+            f" span_pages={q.get('span_covered_page_count', q['page_count'])}"
+            f" content_pages={q.get('content_evidence_page_count', 0)}"
+            f" missing_source_pages={len(q.get('uncovered_source_page_numbers', []))}"
             f" very_short_ratio={q['very_short_ratio']:.4f}"
             f" layout_pages={layout['pages_with_layout_metadata']}"
             f" multi_col={layout['multi_column_pages']}"
@@ -892,6 +925,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
             f"[check] {fixture.name}"
             f" blocks={candidate['block_counts']['total']} (baseline {base['block_counts']['total']})"
             f" pages={cq['page_count']} (baseline {bq['page_count']})"
+            f" source_pdf_pages={cq.get('source_pdf_page_count')}"
+            f" block_home_pages={cq.get('block_home_page_count', cq['page_count'])}"
+            f" span_pages={cq.get('span_covered_page_count', cq['page_count'])}"
+            f" content_pages={cq.get('content_evidence_page_count', 0)}"
+            f" missing_source_pages={len(cq.get('uncovered_source_page_numbers', []))}"
             f" very_short_ratio={cq['very_short_ratio']:.4f} (baseline {bq['very_short_ratio']:.4f})"
             f" layout_pages={candidate_layout.get('pages_with_layout_metadata', 0)}"
             f" (baseline {baseline_layout.get('pages_with_layout_metadata', 0)})"

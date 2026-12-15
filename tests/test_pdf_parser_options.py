@@ -21,6 +21,7 @@ from parsecore.parsers import (
     _ocr_fallback_reason_for_page,
     _ocr_line_records,
     _ocr_line_records_for_page,
+    _ocr_lines_by_paragraph,
     _pdf_ocr_cache_identity,
     _pdf_page_image_hints,
     _select_pdf_layout_pages,
@@ -155,6 +156,31 @@ class PdfTextParserOptionsTests(unittest.TestCase):
                 self.assertNotEqual(
                     original, _pdf_ocr_cache_identity(settings, **changed)
                 )
+
+    def test_mixed_page_keeps_off_page_native_text_without_a_false_locator(self) -> None:
+        page = SimpleNamespace(bbox=(10, 20, 310, 420), cropbox=(10, 20, 310, 410))
+        lines = _ocr_line_records_for_page([
+            {"source_kind": "pdf_native_text", "text": "Visible", "bbox": (5, 15, 30, 25)},
+            {"source_kind": "pdf_native_text", "text": "Outside", "bbox": (15, 411, 30, 415)},
+        ], page_number=7, page=page)
+        self.assertEqual(lines[0]["bbox"], (10, 20, 30, 25))
+        self.assertEqual(lines[1]["text"], "Outside")
+        self.assertEqual(lines[1]["page_number"], 7)
+        self.assertNotIn("bbox", lines[1])
+
+    def test_repeated_ocr_phrases_follow_page_order_and_line_boundaries(self) -> None:
+        lines = _ocr_line_records_for_page([
+            {"text": text, "line_id": "ocr-p1-l1", "bbox": (10, y, 120, y + 10)}
+            for text, y in (("Check", 10), ("details", 30), ("Check", 150), ("Check", 350))
+        ], page_number=3)
+        located = _ocr_lines_by_paragraph(["Check details", "Check", "Check"], lines)
+        self.assertEqual([[line["bbox"][1] for line in group] for group in located],
+                         [[10, 30], [150], [350]])
+        self.assertEqual(len({line["line_id"] for line in lines}), 4)
+        self.assertEqual(_ocr_lines_by_paragraph(["Check"], lines), [[]])
+        self.assertEqual(_ocr_lines_by_paragraph(["Check details"], lines), [lines[:2]])
+        self.assertEqual(_ocr_lines_by_paragraph(["Change"], [{"text": "Other", "paragraph_index": 1}]), [[]])
+        self.assertEqual(_ocr_lines_by_paragraph(["AB", "CD"], [{"text": "ABCD"}]), [[], []])
 
     def test_mixed_page_blocks_keep_the_source_of_each_paragraph(self) -> None:
         native_text = "Native paragraph with reliable text remains unchanged."

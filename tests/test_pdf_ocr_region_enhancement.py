@@ -18,9 +18,12 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from parsecore.models import ParseRequest
+from parsecore.api_payloads import _project_pages, _quality_signals
+from parsecore.models import Block, BlockType, ParseRequest
+from parsecore.quality import evaluate_parse_quality, evaluate_projected_parse_quality
 from parsecore.parsers import (
     PdfTextParser,
+    _attach_page_layout_metadata,
     _image_ocr_regions,
     _merge_native_and_ocr_lines,
     _ocr_enhancement_regions,
@@ -299,6 +302,83 @@ class PictureRegionTests(unittest.TestCase):
 
 
 class MixedPageEnhancementTests(unittest.TestCase):
+    def test_text_in_a_gap_is_retained_without_erasing_a_neighbouring_line(self) -> None:
+        page = _FakePage([_line(GARBLED, 100), _line(GARBLED, 128)])
+        parser = _parser(ocr_render_resolution=72)
+        engine = _RecordingEngine([
+            (_box(1, 1, 130, 10), "Recovered", 0.97),
+            (_box(1, 15, 130, 24), "Scanned insert", 0.95),
+        ])
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)):
+            text, _, _, timings = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+        self.assertEqual(text.splitlines(), ["Recovered", "Scanned insert", GARBLED])
+        self.assertEqual(timings.ocr_region_failures[0]["bbox"], [50, 128, 280, 140])
+
+    def test_recognized_garble_does_not_replace_the_native_line(self) -> None:
+        page = _FakePage([_line(GARBLED, 100), _line(GARBLED, 300)])
+        engine = _RecordingEngine(
+            [(_box(1, 1, 120, 12), "Recovered", 0.95)],
+            [(_box(1, 1, 120, 12), GARBLED + " noise", 0.99)],
+        )
+        parser = _parser()
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)):
+            text, _, _, timings = parser._maybe_recover_page_with_ocr(page, [], 1, GARBLED)
+        self.assertIn("Recovered", text)
+        self.assertIn(GARBLED, text)
+        self.assertNotIn("noise", text)
+        self.assertEqual(timings.ocr_region_failures[0]["reason"], "unrecovered_text")
+
+    def test_band_replaces_only_unreadable_lines_with_located_recovery(self) -> None:
+        page = _FakePage([_line(GARBLED, 100), _line(USABLE_ONE, 114), _line(GARBLED, 128)])
+        parser = _parser(ocr_render_resolution=72)
+        engine = _RecordingEngine([
+            (_box(1, 1, 140, 10), "Recovered", 0.98),
+            (_box(1, 15, 180, 25), "Noisy reread", 0.95),
+        ])
+        with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(engine, None, 0.0)):
+            text, _, error, timings = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+        self.assertIsNone(error)
+        self.assertEqual(text.splitlines(), ["Recovered", USABLE_ONE, GARBLED])
+        self.assertEqual(timings.ocr_lines[1]["source_kind"], "pdf_native_text")
+        self.assertEqual(timings.ocr_region_failures[0]["reason"], "unrecovered_text")
+
+    def test_partial_region_failure_remains_visible_once_in_page_quality(self) -> None:
+        for fails, reason in [(True, "provider_unavailable"), (False, "empty_ocr_text")]:
+            with self.subTest(reason=reason):
+                page = _FakePage([_line(GARBLED, 100), _line(USABLE_ONE, 200), _line(GARBLED, 300)])
+                parser = _parser()
+                engine = _RecordingEngine([(_box(1, 1, 120, 12), "Recovered", 0.98)])
+
+                def recognize(array):
+                    if fails and engine.calls:
+                        raise RuntimeError("unavailable")
+                    return engine(array)
+
+                with patch.object(parser, "_ensure_pdf_ocr_engine", return_value=(recognize, None, 0.0)):
+                    text, attempt, _, timings = parser._maybe_recover_page_with_ocr(page, [], 1, USABLE_ONE)
+                self.assertIn("Recovered", text)
+                self.assertIn(GARBLED, text)
+                metadata = {"page": 7}
+                _attach_page_layout_metadata(metadata, _PageLayout(
+                    page_number=7, width=300, height=400, ocr_attempt_reason=attempt, ocr_fallback_reason=attempt,
+                    ocr_acceptance_reason="regions_enhanced", ocr_region_failures=timings.ocr_region_failures,
+                ))
+                blocks = tuple(Block(block_id=str(i), doc_id="doc", type=BlockType.PARAGRAPH,
+                                     content=content, metadata=metadata)
+                               for i, content in enumerate(text.splitlines()) if content)
+                pages = _project_pages(blocks)
+                for quality in (evaluate_parse_quality(blocks), evaluate_projected_parse_quality(pages)):
+                    self.assertIn("ocr_partial", quality.flags)
+                    self.assertEqual(quality.ocr_failed_pages, 0)
+                signals = _quality_signals(pages=pages, tables=[], blocks=blocks)
+                warnings = [item for item in signals if item["code"] == "ocr_partial"]
+                self.assertEqual(len(warnings), 1)
+                self.assertEqual(warnings[0]["page_number"], 7)
+                self.assertEqual(warnings[0]["detail"]["regions"], [
+                    {"bbox": [50, 300, 280, 312], "reason": reason},
+                ])
+                self.assertFalse(any(item["code"] == "ocr_failed" for item in signals))
+
     def _page(self) -> _FakePage:
         return _FakePage(
             [
@@ -723,6 +803,7 @@ class MixedPageEnhancementTests(unittest.TestCase):
             text, reason, error, timings = parser._maybe_recover_page_with_ocr(page, tables, 1, GARBLED)
         whole.assert_called_once()
         self.assertEqual(timings.provider_crop_count, 5)
+        self.assertEqual(timings.ocr_region_failures, [])
         self.assertEqual(whole.call_args.kwargs["table_bboxes"], tables)
         self.assertEqual(page.cropped, [(50, 100, 280, 112)])
         self.assertEqual((text, reason, error), ("Recovered", "cid_dense", None))

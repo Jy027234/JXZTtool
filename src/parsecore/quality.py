@@ -22,6 +22,7 @@ from typing import Iterable, Sequence
 
 from .audit_placeholders import is_non_content_audit_placeholder
 from .garble import analyze_text_fragments_garble
+from .ir import _page_span_tuple
 from .models import Block, Chunk
 
 
@@ -140,6 +141,24 @@ class StructuralQualityReport:
     numeric_heavy_total: int
     long_block_total: int
     pages: tuple[PageQuality, ...] = field(default_factory=tuple)
+    source_pdf_page_count: int | None = None
+    block_home_page_count: int = 0
+    span_covered_page_count: int = 0
+    cross_page_block_count: int = 0
+    cross_page_coverage_page_count: int = 0
+    span_only_page_count: int = 0
+    content_evidence_page_count: int = 0
+    source_evidence_page_count: int = 0
+    figure_page_count: int = 0
+    block_home_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    span_covered_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    cross_page_coverage_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    span_only_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    content_evidence_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    source_evidence_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    figure_page_numbers: tuple[int, ...] = field(default_factory=tuple)
+    pages_without_content_evidence: tuple[int, ...] = field(default_factory=tuple)
+    uncovered_source_page_numbers: tuple[int, ...] = field(default_factory=tuple)
 
     def noisy_pages(self, *, top: int = 10) -> tuple[PageQuality, ...]:
         """Pages most likely to need human spot-check, ranked by noise score."""
@@ -176,6 +195,84 @@ def _page_number_of(block: Block) -> int:
         return 0
 
 
+def _page_number_with_default(value: object, *, default: int) -> int:
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _block_page_span(block: Block) -> tuple[int, int, int]:
+    """Return (home, start, end) using Parse IR's physical-page semantics."""
+
+    metadata = block.metadata or {}
+    home_page = _page_number_with_default(
+        metadata.get("page", metadata.get("page_number")),
+        default=1,
+    )
+    page_span = metadata.get("page_span")
+    if page_span is None and metadata.get("page_end") is not None:
+        page_span = {"start": home_page, "end": metadata.get("page_end")}
+    start, end = _page_span_tuple(page_span, fallback_page=home_page)
+    return home_page, start, end
+
+
+def _has_table_cell_content(metadata: dict[str, object]) -> bool:
+    cells = metadata.get("cells")
+    if not isinstance(cells, (list, tuple)):
+        return False
+    for row in cells:
+        if not isinstance(row, (list, tuple)):
+            continue
+        if any(str(cell or "").strip() for cell in row):
+            return True
+    return False
+
+
+def _block_content_evidence_pages(block: Block, *, home_page: int) -> set[int]:
+    """Return source pages supported by block text, cells, or original lines."""
+
+    metadata = block.metadata or {}
+    if _is_non_content_audit_block(block):
+        return set()
+    is_auto_title = (
+        getattr(block.type, "value", block.type) == "title"
+        and str(getattr(block, "block_id", "")).endswith("-title")
+    )
+    is_figure = _is_figure_block(block)
+    has_content = (
+        not is_auto_title
+        and not is_figure
+        and (bool(str(block.content or "").strip()) or _has_table_cell_content(metadata))
+    )
+    pages = {home_page} if home_page > 0 and has_content else set()
+    lines = metadata.get("lines")
+    if isinstance(lines, (list, tuple)):
+        for line in lines:
+            if (
+                is_auto_title
+                or is_figure
+                or not isinstance(line, dict)
+                or not str(line.get("text") or "").strip()
+            ):
+                continue
+            page_number = _page_number_with_default(
+                line.get("page_number", line.get("page")),
+                default=home_page,
+            )
+            if page_number > 0:
+                pages.add(page_number)
+    return pages
+
+
+def _is_figure_block(block: Block) -> bool:
+    metadata = block.metadata or {}
+    return (
+        getattr(block.type, "value", block.type) == "image"
+        or str(metadata.get("semantic_role") or "").strip().lower() == "image"
+    )
+
+
 def _is_non_content_audit_block(block: Block) -> bool:
     """Return whether a block is page evidence rather than parsed content.
 
@@ -192,13 +289,62 @@ def _is_non_content_audit_block(block: Block) -> bool:
     )
 
 
-def evaluate_blocks(blocks: Iterable[Block]) -> StructuralQualityReport:
-    """Compute the structural quality report for a single document."""
+def evaluate_blocks(
+    blocks: Iterable[Block],
+    *,
+    source_pdf_page_count: int | None = None,
+) -> StructuralQualityReport:
+    """Compute structural and page-coverage metrics for a single document.
+
+    ``page_count`` keeps its historical meaning: the count of distinct block
+    home-page buckets. The additional coverage fields use Parse IR's page-span
+    normalization and count source text, table cells, and original line pages
+    separately from spans and figure placeholders.
+    """
 
     blocks_list: list[Block] = list(blocks)
     page_buckets: dict[int, list[Block]] = {}
     for block in blocks_list:
         page_buckets.setdefault(_page_number_of(block), []).append(block)
+
+    home_pages: set[int] = set()
+    span_pages: set[int] = set()
+    cross_page_pages: set[int] = set()
+    content_evidence_pages: set[int] = set()
+    figure_pages: set[int] = set()
+    cross_page_block_count = 0
+    for block in blocks_list:
+        # Reuse IR's page-span expansion without constructing full IR records
+        # for every block in a quality-only pass.
+        home_page, start, end = _block_page_span(block)
+        if home_page > 0:
+            home_pages.add(home_page)
+        span_pages.update(page for page in range(start, end + 1) if page > 0)
+        if end > start:
+            cross_page_block_count += 1
+            cross_page_pages.update(
+                page for page in range(start, end + 1) if page > 0 and page != home_page
+            )
+        content_evidence_pages.update(
+            _block_content_evidence_pages(block, home_page=home_page)
+        )
+        if _is_figure_block(block) and home_page > 0:
+            figure_pages.add(home_page)
+
+    valid_source_page_count: int | None = None
+    try:
+        parsed_source_page_count = int(source_pdf_page_count) if source_pdf_page_count is not None else 0
+    except (TypeError, ValueError):
+        parsed_source_page_count = 0
+    if parsed_source_page_count > 0:
+        valid_source_page_count = parsed_source_page_count
+    physical_page_numbers = (
+        set(range(1, valid_source_page_count + 1))
+        if valid_source_page_count is not None
+        else set()
+    )
+    pages_without_content_evidence = tuple(sorted(physical_page_numbers - content_evidence_pages))
+    uncovered_source_page_numbers = tuple(sorted(physical_page_numbers - span_pages))
 
     pages: list[PageQuality] = []
     very_short_total = 0
@@ -251,6 +397,24 @@ def evaluate_blocks(blocks: Iterable[Block]) -> StructuralQualityReport:
         suspected_header_footer_total=header_footer_total,
         numeric_heavy_total=numeric_heavy_total,
         long_block_total=long_block_total,
+        source_pdf_page_count=valid_source_page_count,
+        block_home_page_count=len(home_pages),
+        span_covered_page_count=len(span_pages),
+        cross_page_block_count=cross_page_block_count,
+        cross_page_coverage_page_count=len(cross_page_pages),
+        span_only_page_count=len(cross_page_pages - content_evidence_pages - figure_pages),
+        content_evidence_page_count=len(content_evidence_pages),
+        source_evidence_page_count=len(content_evidence_pages | figure_pages),
+        figure_page_count=len(figure_pages),
+        block_home_page_numbers=tuple(sorted(home_pages)),
+        span_covered_page_numbers=tuple(sorted(span_pages)),
+        cross_page_coverage_page_numbers=tuple(sorted(cross_page_pages)),
+        span_only_page_numbers=tuple(sorted(cross_page_pages - content_evidence_pages - figure_pages)),
+        content_evidence_page_numbers=tuple(sorted(content_evidence_pages)),
+        source_evidence_page_numbers=tuple(sorted(content_evidence_pages | figure_pages)),
+        figure_page_numbers=tuple(sorted(figure_pages)),
+        pages_without_content_evidence=pages_without_content_evidence,
+        uncovered_source_page_numbers=uncovered_source_page_numbers,
         pages=tuple(pages),
     )
 
@@ -511,6 +675,7 @@ def _evaluate_text_quality(
     suspect_signature_pages: int,
     empty_output: bool,
     docx_single_page: bool,
+    ocr_partial_pages: int = 0,
 ) -> ParseQualitySummary:
     signals = analyze_text_fragments_garble(texts)
 
@@ -568,6 +733,9 @@ def _evaluate_text_quality(
         warnings.append("Document has repeated short tokens; likely OCR or encoding artifacts.")
         penalty += 0.05
 
+    if ocr_partial_pages:
+        flags.add("ocr_partial")
+        warnings.append(f"OCR left unrecovered regions on {ocr_partial_pages} page(s).")
     if ocr_failed_pages > 0:
         flags.add("ocr_failed")
         warnings.append(
@@ -628,6 +796,7 @@ def evaluate_parse_quality(blocks: Iterable[Block]) -> ParseQualitySummary:
 
     blocks_list = list(blocks)
     ocr_failed_pages: set[int] = set()
+    ocr_partial_pages: set[int] = set()
     ocr_fallback_pages: set[int] = set()
     page_signature_votes: dict[int, int] = {}
     page_block_counts: dict[int, int] = {}
@@ -643,6 +812,8 @@ def evaluate_parse_quality(blocks: Iterable[Block]) -> ParseQualitySummary:
 
         if meta.get("ocr_error_reason"):
             ocr_failed_pages.add(page_number)
+        elif meta.get("ocr_region_failures"):
+            ocr_partial_pages.add(page_number)
         if meta.get("ocr_fallback_used"):
             ocr_fallback_pages.add(page_number)
 
@@ -661,6 +832,7 @@ def evaluate_parse_quality(blocks: Iterable[Block]) -> ParseQualitySummary:
     return _evaluate_text_quality(
         texts,
         ocr_failed_pages=len(ocr_failed_pages),
+        ocr_partial_pages=len(ocr_partial_pages - ocr_failed_pages),
         ocr_fallback_detected=bool(ocr_fallback_pages),
         suspect_signature_pages=suspect_signature_pages,
         empty_output=not blocks_list,
@@ -673,6 +845,9 @@ def evaluate_projected_parse_quality(pages: Sequence[dict[str, object]]) -> Pars
     return _evaluate_text_quality(
         texts,
         ocr_failed_pages=0,
+        ocr_partial_pages=sum(
+            1 for page in pages if page.get("ocr_region_failures") and not page.get("ocr_error_reasons")
+        ),
         ocr_fallback_detected=False,
         suspect_signature_pages=0,
         empty_output=(len(pages) == 0),
