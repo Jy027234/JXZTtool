@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping
+
+from .models import ParseRequest
 
 _BUILTIN_PROVIDER_VERSION = "parsecore-builtin"
 _BUILTIN_ADAPTER_VERSION = "2026-06-local-provider-adapter"
+
+
+def source_title(request: ParseRequest) -> str:
+    """Keep random storage names out of titles, fingerprints and diffs."""
+    path = Path(request.file_path)
+    name = Path(str(request.options.get("file_name") or "").replace("\\", "/")).name
+    if name and name != path.name:
+        return Path(name).stem
+    if path.parent.name in {"_api_uploads", "_api_transient"}:
+        return request.doc_id
+    return path.stem
 
 
 def _provider_metadata(

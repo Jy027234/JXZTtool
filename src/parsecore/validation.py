@@ -237,13 +237,18 @@ def validate_run(
     if quality.suspect_signature_pages:
         metrics["suspect_signature_pages"] = quality.suspect_signature_pages
 
-    if not blocks:
+    # A generated filename alone is not evidence of document content. Keep
+    # genuine section titles and separately recorded page/figure evidence.
+    if not blocks or all(
+        block.type == "title" and block.block_id == f"{block.doc_id}-title"
+        for block in blocks
+    ):
         rules.append(
             ValidationRule(
                 code="empty_document",
                 status=ValidationStatus.REJECTED,
-                message="the run produced no blocks",
-                metric="block_count",
+                message="the run produced no content beyond the generated title",
+                metric="source_block_count",
                 observed=0,
                 threshold=1,
             )

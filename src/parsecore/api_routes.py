@@ -62,6 +62,7 @@ from .run_store import (
     RunNotFoundError,
     RunPreviewUnavailableError,
     StalePublicationError,
+    require_formal_run,
 )
 from .runtime import ParseRuntime, QuotaExceededError
 from .tenant_scope import (
@@ -1013,8 +1014,13 @@ class ApiRoutes:
         if snapshot["job"] is None:
             return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
         try:
+            require_formal_run(snapshot.get("publication"), request.query_params.get("run_id"))
             return JSONResponse(_document_projection(snapshot, projection=projection))
+        except StalePublicationError as exc:
+            return _error_response(request, code=exc.code, message=str(exc), status_code=409)
         except ValueError as exc:
+            if str(exc) == "invalid_run_id":
+                return _error_response(request, code=str(exc), message="Invalid run_id", status_code=400)
             if str(exc) == "invalid_projection":
                 return _error_response(
                     request,
@@ -1261,6 +1267,7 @@ class ApiRoutes:
             records_payload = runtime_obj.get_document_records_projection(
                 doc_id=request.path_params["doc_id"],
                 tenant_id=tenant_id,
+                run_id=request.query_params.get("run_id"),
                 limit=limit,
                 offset=offset,
                 query=request.query_params.get("query"),
@@ -1273,6 +1280,8 @@ class ApiRoutes:
             if records_payload is None:
                 return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
             return JSONResponse(records_payload)
+        except StalePublicationError as exc:
+            return _error_response(request, code=exc.code, message=str(exc), status_code=409)
         except ValueError as exc:
             return _records_query_error(request, str(exc))
 
@@ -1335,6 +1344,13 @@ class ApiRoutes:
             if snapshot["job"] is None:
                 return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
             payload = _document_projection(snapshot, projection="structured")
+        publication = payload.get("publication") or {}
+        try:
+            require_formal_run(publication, request.query_params.get("run_id"))
+        except StalePublicationError as exc:
+            return _error_response(request, code=exc.code, message=str(exc), status_code=409)
+        except ValueError as exc:
+            return _error_response(request, code=str(exc), message="Invalid run_id", status_code=400)
         if normalized_dataset in {"pages", "lines", "coverage", "reader", "records"}:
             # The exported file holds the rows, not the envelope, so the version a
             # reader would be served has to travel on every row: a persisted view
@@ -1380,6 +1396,9 @@ class ApiRoutes:
         headers = {
             "content-disposition": f"attachment; filename=\"{exported['filename']}\"",
         }
+        if publication.get("is_formal_version"):
+            headers["x-parsecore-run-id"] = publication["served_run_id"]
+            headers["x-parsecore-publication-generation"] = str(publication["publication_generation"])
         return Response(
             content=exported["content"],
             media_type=str(exported["content_type"]),
@@ -1550,6 +1569,10 @@ class ApiRoutes:
             request.query_params.get("tenant_id") or payload.get("tenant_id"),
         )
         try:
+            if "run_id" in request.query_params:
+                if "run_id" in payload and payload["run_id"] != request.query_params["run_id"]:
+                    raise ValueError("invalid_run_id")
+                payload["run_id"] = request.query_params["run_id"]
             manifest = await get_running_loop().run_in_executor(
                 self._export_executor,
                 self._build_export_manifest,
@@ -1558,6 +1581,8 @@ class ApiRoutes:
                 tenant_id,
                 payload,
             )
+        except StalePublicationError as exc:
+            return _error_response(request, code=exc.code, message=str(exc), status_code=409)
         except ValueError as exc:
             return _error_response(
                 request,
@@ -1597,6 +1622,9 @@ class ApiRoutes:
         )
         if snapshot["job"] is None:
             return None
+        if "run_id" in payload and payload["run_id"] is None:
+            raise ValueError("invalid_run_id")
+        require_formal_run(snapshot.get("publication"), payload.get("run_id"))
         view_only_export = bool(normalized_includes) and not (
             normalized_includes - {"pages", "lines", "records", "coverage", "reader"}
         )
@@ -1696,13 +1724,26 @@ class ApiRoutes:
             filename=Path(filename).name,
         )
 
+    @staticmethod
+    def _search_snapshot_error(request: Request, snapshot: Mapping[str, Any]) -> JSONResponse | None:
+        if snapshot["job"] is None:
+            return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
+        try:
+            require_formal_run(snapshot.get("publication"), request.query_params.get("run_id"))
+        except StalePublicationError as exc:
+            return _error_response(request, code=exc.code, message=str(exc), status_code=409)
+        except ValueError as exc:
+            return _error_response(request, code=str(exc), message="Invalid run_id", status_code=400)
+        return None
+
     async def search_document(self, request: Request) -> JSONResponse:
         runtime_obj: ParseRuntime = request.app.state.runtime
         doc_id = request.path_params["doc_id"]
         tenant_id = request_tenant_id(request, request.query_params.get("tenant_id"))
         snapshot = runtime_obj.get_document(doc_id=doc_id, tenant_id=tenant_id)
-        if snapshot["job"] is None:
-            return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
+        error = self._search_snapshot_error(request, snapshot)
+        if error is not None:
+            return error
         query = str(request.query_params.get("q") or "").strip()
         if not query:
             return _error_response(request, code="query_required", message="Query parameter q is required", status_code=400)
@@ -1722,6 +1763,7 @@ class ApiRoutes:
             semantic_roles=roles,
             tenant_id=tenant_id,
             index_layer=index_layer,
+            _snapshot=snapshot,
         )
         return JSONResponse(
             {
@@ -1730,6 +1772,8 @@ class ApiRoutes:
                 "limit": limit,
                 "roles": roles,
                 "index_layer": index_layer,
+                "index_layer_available": retrieval_mode not in {"index-layer-unavailable", "not_ready"},
+                "publication": snapshot["publication"],
                 "retrieval_mode": retrieval_mode,
                 "items": _to_payload(hits),
             }
@@ -1740,8 +1784,9 @@ class ApiRoutes:
         doc_id = request.path_params["doc_id"]
         tenant_id = request_tenant_id(request, request.query_params.get("tenant_id"))
         snapshot = runtime_obj.get_document(doc_id=doc_id, tenant_id=tenant_id)
-        if snapshot["job"] is None:
-            return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
+        error = self._search_snapshot_error(request, snapshot)
+        if error is not None:
+            return error
         query = str(request.query_params.get("q") or "").strip()
         if not query:
             return _error_response(request, code="query_required", message="Query parameter q is required", status_code=400)
@@ -1759,6 +1804,7 @@ class ApiRoutes:
             semantic_roles=roles,
             structure_tags=tags,
             tenant_id=tenant_id,
+            _snapshot=snapshot,
         )
         return JSONResponse(
             {
@@ -1767,6 +1813,7 @@ class ApiRoutes:
                 "limit": limit,
                 "roles": roles,
                 "tags": tags,
+                "publication": snapshot["publication"],
                 "retrieval_mode": retrieval_mode,
                 "items": _to_payload(hits),
             }
@@ -1777,8 +1824,9 @@ class ApiRoutes:
         doc_id = request.path_params["doc_id"]
         tenant_id = request_tenant_id(request, request.query_params.get("tenant_id"))
         snapshot = runtime_obj.get_document(doc_id=doc_id, tenant_id=tenant_id)
-        if snapshot["job"] is None:
-            return _error_response(request, code="document_not_found", message="Document not found", status_code=404)
+        error = self._search_snapshot_error(request, snapshot)
+        if error is not None:
+            return error
         query = str(request.query_params.get("q") or "").strip()
         if not query:
             return _error_response(request, code="query_required", message="Query parameter q is required", status_code=400)
@@ -1792,12 +1840,14 @@ class ApiRoutes:
             query=query,
             limit=limit,
             tenant_id=tenant_id,
+            _snapshot=snapshot,
         )
         return JSONResponse(
             {
                 "doc_id": doc_id,
                 "query": query,
                 "limit": limit,
+                "publication": snapshot["publication"],
                 "retrieval_mode": retrieval_mode,
                 "items": _to_payload(hits),
             }
@@ -2167,6 +2217,7 @@ def _minimal_export_payload(snapshot: dict[str, Any], *, tenant_id: str) -> dict
     return {
         "doc_id": str(snapshot.get("doc_id") or getattr(job, "doc_id", "") or ""),
         "parse_run_id": str(getattr(job, "job_id", "") or ""),
+        "publication": snapshot.get("publication"),
         "tenant_id": tenant_id,
         "profile": str(profile or "") if profile is not None else None,
     }
@@ -2176,6 +2227,7 @@ def _minimal_export_payload_from_records(records_payload: dict[str, Any], *, ten
     return {
         "doc_id": str(records_payload.get("doc_id") or ""),
         "parse_run_id": str(records_payload.get("parse_run_id") or ""),
+        "publication": records_payload.get("publication"),
         "tenant_id": tenant_id,
         "profile": records_payload.get("profile"),
     }
@@ -2190,6 +2242,8 @@ def _records_page_range(request: Request) -> tuple[int | None, int | None]:
 
 
 def _records_query_error(request: Request, code: str) -> JSONResponse:
+    if code == "invalid_run_id":
+        return _error_response(request, code=code, message="Invalid run_id", status_code=400)
     if code == "invalid_page_range":
         return _error_response(
             request,

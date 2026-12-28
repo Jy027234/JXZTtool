@@ -104,6 +104,10 @@ $result = Invoke-RestMethod "http://127.0.0.1:8090/v1/parse/documents/demo-doc?p
 
 普通结果读取返回当前正式版本。若文档尚无正式版本，结果可能为空；若仍在复核中，可能读到上一正式版本。`job.state = done` 只表示任务执行完成，不表示该 run 已发布。需要消费这次待审结果时，再按下节核对 `publication`、预览指定 run 并根据产品审批流程发布。
 
+普通发布仅接受尚未发布的稿件。重复发布当前稿或用最新代次重发已被替换的旧稿，均返回 HTTP 409。请求超时后先读取当前正式版本，确认目标是否已经生效，再决定是否需要重新复核。
+
+同一文档并发处理时，自动发布会校验本次执行开始时的发布代次。迟到执行遇到冲突会失败，队列不会自动重试覆盖新稿。纯空白文本只产生自动标题，校验以 `empty_document` 拒绝，原正式版不变。差异对照使用上一次正式快照，跳过待审稿。暂存路径中的随机名不参与自动标题，缺少原文件名时使用文档编号。
+
 JSON 提交的 `file_path` 是服务端路径，默认只允许对象存储目录内已存在的文件；客户端不要传本机路径。跨服务上传应使用 `/v1/parse/uploads` 返回的 `parsecore_server_file_path`。同步入口返回 `413 document_too_large_for_sync` 时切换到上传桥接和异步 job，不要反复提交同一个大文件。
 
 ### 待审内容与正式发布
@@ -209,6 +213,31 @@ Invoke-RestMethod -Method Post "http://127.0.0.1:8090/v1/parse/documents/big-pdf
 }
 ```
 
+## PDF 首页字段定位
+
+需要核对表头原值时，可以在 `pdf-text` 的 `[parsers.options.post_process]` 中启用 `header_evidence = true`。SDK 单次请求用 `options={"header_evidence": True, "enable_ocr": True}`。默认关闭。配置改变后需重新解析，旧正式版没有新增的坐标信息。
+
+原始观测放在文档标题块的 `metadata.header_evidence`，包含首页上方 40% 范围内的词和检测框。坐标采用旋转后可见页面左上角为原点的 PDF 点，顺序为 `[x0, top, x1, bottom]`，无需再次应用旋转角。启用 OCR 时复用本地 RapidOCR，以 144 和 216 dpi 复读该区域。无文字层时再用 180 dpi。关闭 OCR 时只保留文字层。额外复读不向远程服务发送图像。出现 `error` 时该证据不可用。表头可能包含其他业务字段，仅向获授权的调用者提供。
+
+```python
+from parsecore.evidence import read_pdf_header
+
+evidence = read_pdf_header(
+    runtime, tenant_id=case_id, doc_id=document_id,
+    run_id=served_run_id, source_sha256=registered_sha256,
+)
+```
+
+SDK 校验当前正式版、封存状态和来源指纹，从同一快照读取观测。缺少证据或版本过期时停止本次处理。发动机报告的映射、错挂拦截和使用示例见[接入说明](../integrations/engine-evidence/README.md#维修报告首页复核)。
+
+## PDF 跨页与表单证据
+
+APU 档案可单独启用 `page_evidence`。安装 `parsers` 和 `pdf-page-evidence` 可选依赖，在 `pdf-text` 的 `[parsers.options.post_process]` 下设置 `page_evidence = true`，或在 SDK 解析请求的 `options` 中设置 `"page_evidence": True`。默认关闭，启用后需重新解析。无需同时启用首页字段定位。
+
+标题块的 `metadata.page_evidence.pages` 保存每页原生词、可见非空文本表单和位置，`page_count` 记录原件总页数。原生词排除表单外观，文本表单跳过密码框及隐藏项。坐标为可见页面左上角起算的 PDF 点。启用本地 RapidOCR 时，每页分上下两个重叠区域识别，坐标映回原页后去重。关闭 OCR 后仍可读取全部页面的原生词和文本表单。全页采集会增加解析时间和存储开销。旧版仅含局部证据的快照需重新解析，缺页或顺序错误时停止复核。字段可能包含个人资料，仅向获授权的调用者提供。
+
+正式读取使用 `parsecore.evidence.read_pdf_pages`，与 `read_pdf_header` 传参相同，结果取 `["page_evidence"]`。证据缺失、出错、超限或正式版本校验失败时拒绝读取。仅有表单且正文完全无法提取的 PDF 仍受原解析器限制。APU 专用映射、复核状态和复跑方法见[APU 档案复核](../integrations/engine-evidence/README.md#apu-档案复核)。
+
 ## Records 查询
 
 解析完成后，中台会持久化 `pages / lines / records`。主文档响应默认不携带这些大 views，records 应通过专用入口分页读取：
@@ -232,6 +261,17 @@ records 可能来自表格行，也可能来自目录/台账文本行聚合。�
 - `normalized_text`
 - `page_start / page_end`
 - `quality_signal_codes`
+
+表格的 `column_units` 按列排列，未知项为 `null`。记录中的 `field_units` 和 `field_locators` 按 `fields` 的实际键名查找。例如，`field_units["TSN (h)"]` 为 `h`，`field_locators["TSN (h)"]` 可为 `{"sheet_name":"Operations","cell":"E6"}`。同表有多个单位时省略共用 `unit`。证据不足的字段可能没有单位或坐标，合并单元格指向原值所在格。单位来自表头，业务换算和质量复核由宿主完成。
+
+### 跨页、检索与导出使用同一正式版本
+
+1. 首次请求 `GET /v1/parse/documents/{doc_id}/records?limit=100`。确认 `publication.is_formal_version=true`，保存 `publication.served_run_id` 和 `publication.publication_generation`。记录响应和部分导出行中的兼容字段 `parse_run_id` 仍是作业编号，不能用于固定版本。
+2. 正式结果有下一页时，把 `next_page` 中的 `run_id`、`limit`、`offset` 合并到原请求，保留租户和所有筛选条件。读到 `next_page=null` 时停止。SDK 对应 `runtime.get_document_records_projection(doc_id=..., run_id=..., offset=..., limit=...)`。
+3. 文档主投影、`/records`、`/search`、`/structure-search`、`/tasks/search` 和 `/exports` 均可传查询参数 `run_id`。`POST .../export-jobs` 也可以在 JSON 中传入同一值。同步导出的响应头 `X-ParseCore-Run-Id` 和 `X-ParseCore-Publication-Generation` 标识正式版本，导出包清单用 `publication` 标识生成时的版本。
+4. `run_id` 要求本次读取的正式版与指定值相符，不能借此读取历史版本。收到 HTTP 409 时放弃本批结果，从首屏重新读取并核对。未传参数的旧调用仍按每次请求读取当前版，连续请求可能跨版。
+
+检索返回实际使用的 `publication`。尚无正式版时，检索模式为 `not_ready`。无法从正式快照核实 `high_precision` 层时，正文检索返回 HTTP 200、空 `items`、`index_layer_available=false` 和 `retrieval_mode=index-layer-unavailable`。宿主应区分索引层不可用和检索无匹配。
 
 ## 导出数据
 
@@ -401,6 +441,8 @@ Invoke-RestMethod http://127.0.0.1:8090/health
 | `export_not_found` | 404 | 导出任务不存在 | export_job_id 不存在或文件已过期 |
 | `missing_doc_id` | 400 | 缺少 doc_id | 请求体未传 doc_id |
 | `invalid_projection` | 400 | 无效投影类型 | projection 参数不在允许枚举中 |
+| `invalid_run_id` | 400 | 正式版参数无效 | 空字符串、类型不符或导出请求中两处参数冲突 |
+| `publication_rejected_stale` | 409 | 版本或代次冲突 | 重新读取正式版，放弃旧批次或重新复核 |
 | `preview_run_id_required` | 400 | 未显式选择待审 run | `/preview` 缺少 `run_id` |
 | `preview_run_not_found` | 404 | 待审 run 不存在或归属不匹配 | run、文档或租户不匹配 |
 | `preview_run_not_available` | 409 | 指定 run 不能作为待审内容读取 | 未成功、未封存、已发布、被拒绝等 |

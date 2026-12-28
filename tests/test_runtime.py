@@ -1766,18 +1766,28 @@ gate_status = "pending"
             [chunk.text for chunk in first.chunks],
         )
 
+    def _publish_search_data(self, runtime, *, doc_id, chunks=(), blocks=()):
+        if not blocks:
+            blocks = tuple(
+                Block(block_id=chunk.block_ids[0], doc_id=doc_id, type=BlockType.PARAGRAPH, content=chunk.text)
+                for chunk in chunks
+            )
+        result = runtime.publish_run(
+            doc_id=doc_id,
+            artifacts=RunArtifacts(
+                blocks=blocks,
+                chunks=chunks,
+                views={"pages": [{"page_number": 1, "text": "\n".join(block.content for block in blocks)}]},
+            ),
+            validation_status="passed",
+        )
+        self.assertTrue(result["published"], result)
+
     def test_search_document_weights_and_filters_by_semantic_role(self) -> None:
         with TemporaryWorkspace(SAMPLE_CONFIG) as workspace:
-            document_path = workspace.create_docx("search.docx", ["base"])
             runtime = build_runtime(workspace.config_path)
-            runtime.submit(
-                ParseRequest(
-                    doc_id="doc-search",
-                    file_path=str(document_path),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-            )
-            runtime.job_store.save_chunks(
+            self._publish_search_data(
+                runtime,
                 doc_id="doc-search",
                 chunks=[
                     Chunk(
@@ -1818,16 +1828,9 @@ gate_status = "pending"
 
     def test_search_document_structure_filters_by_role_and_tag(self) -> None:
         with TemporaryWorkspace(SAMPLE_CONFIG) as workspace:
-            document_path = workspace.create_docx("structure.docx", ["base"])
             runtime = build_runtime(workspace.config_path)
-            runtime.submit(
-                ParseRequest(
-                    doc_id="doc-structure",
-                    file_path=str(document_path),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-            )
-            runtime.job_store.save_blocks(
+            self._publish_search_data(
+                runtime,
                 doc_id="doc-structure",
                 blocks=[
                     Block(
@@ -1860,16 +1863,9 @@ gate_status = "pending"
 
     def test_search_document_tasks_returns_task_like_entries(self) -> None:
         with TemporaryWorkspace(SAMPLE_CONFIG) as workspace:
-            document_path = workspace.create_docx("tasks.docx", ["base"])
             runtime = build_runtime(workspace.config_path)
-            runtime.submit(
-                ParseRequest(
-                    doc_id="doc-tasks",
-                    file_path=str(document_path),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-            )
-            runtime.job_store.save_blocks(
+            self._publish_search_data(
+                runtime,
                 doc_id="doc-tasks",
                 blocks=[
                     Block(
@@ -2069,7 +2065,8 @@ gate_status = "pending"
         self.assertEqual(high_precision_layer.get("embedding_tier"), "large")
 
     def test_search_document_with_high_precision_layer_filters_results(self) -> None:
-        with TemporaryWorkspace(SAMPLE_CONFIG) as workspace:
+        # Exercise the live adapter contract on a backend without run publication.
+        with TemporaryWorkspace(SAMPLE_CONFIG.replace("__DB_URL__", "memory://")) as workspace:
             document_path = workspace.create_docx("search-layer.docx", ["Title"])
             runtime = build_runtime(workspace.config_path)
             runtime.submit(
@@ -2138,17 +2135,10 @@ gate_status = "pending"
                 )
 
         with TemporaryWorkspace(SAMPLE_CONFIG) as workspace:
-            document_path = workspace.create_docx("search-hybrid.docx", ["base"])
             runtime = build_runtime(workspace.config_path)
             runtime.embedding_provider = QueryEmbeddingProvider()
-            runtime.submit(
-                ParseRequest(
-                    doc_id="doc-hybrid",
-                    file_path=str(document_path),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-            )
-            runtime.job_store.save_chunks(
+            self._publish_search_data(
+                runtime,
                 doc_id="doc-hybrid",
                 chunks=[
                     Chunk(
@@ -2223,17 +2213,10 @@ candidate_limit = 2
             1,
         )
         with TemporaryWorkspace(config) as workspace:
-            document_path = workspace.create_docx("search-rerank.docx", ["base"])
             runtime = build_runtime(workspace.config_path)
             runtime.embedding_provider = QueryEmbeddingProvider()
-            runtime.submit(
-                ParseRequest(
-                    doc_id="doc-rerank",
-                    file_path=str(document_path),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-            )
-            runtime.job_store.save_chunks(
+            self._publish_search_data(
+                runtime,
                 doc_id="doc-rerank",
                 chunks=[
                     Chunk(

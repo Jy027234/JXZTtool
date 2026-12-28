@@ -51,7 +51,9 @@ from .run_store import (
     RunPreviewUnavailableError,
     RunArtifacts,
     SealError,
+    StalePublicationError,
     publication_ready,
+    require_formal_run,
     run_store_for,
 )
 from .stores import PgVectorIndex
@@ -815,16 +817,13 @@ class ParseRuntime:
             warning_codes=report.warnings,
             metrics=report.metrics,
         )
-        state = self.publication_state(doc_id=request.doc_id, tenant_id=request.tenant_id)
-        # The expected generation is read here, not when the run began: a part
-        # refresh inside the same execution may have published the parent in
-        # between, and a stale expectation would refuse an otherwise valid publish.
-        expected_generation = int(state.get("publication_generation", 0))
+        # Each parent merge begins its own run under the parent lock. Refreshing
+        # the generation here would also let a late independent job overwrite it.
         try:
             result = self.run_store.publish_run(
                 parse_run_id=run.parse_run_id,
                 expected_source_version=_source_version_of(request),
-                expected_generation=expected_generation,
+                expected_generation=run.expected_generation,
                 claim_token=claim_token,
                 durable_index=self._index_supports_run_isolation(),
                 profile=str(self.settings.runtime.run_artifact_profile or "default"),
@@ -848,6 +847,7 @@ class ParseRuntime:
             }
             if not pending_decision:
                 raise
+            state = self.publication_state(doc_id=request.doc_id, tenant_id=request.tenant_id)
             self.event_logger.log(
                 "run_not_published_pending_review"
                 if report.status is ValidationStatus.NEEDS_REVIEW
@@ -1243,13 +1243,14 @@ class ParseRuntime:
                             (placeholder_parser,) if placeholder_parser else ()
                         ),
                     )
-                    self.event_logger.log(
-                        "run_published_for_job",
-                        job_id=job.job_id,
-                        doc_id=job.doc_id,
-                        parse_run_id=publication.get("parse_run_id"),
-                        publication_generation=publication.get("publication_generation"),
-                    )
+                    if publication.get("published"):
+                        self.event_logger.log(
+                            "run_published_for_job",
+                            job_id=job.job_id,
+                            doc_id=job.doc_id,
+                            parse_run_id=publication.get("parse_run_id"),
+                            publication_generation=publication.get("publication_generation"),
+                        )
                 else:
                     self._assert_required_view_delivery(
                         job=job,
@@ -1346,7 +1347,9 @@ class ParseRuntime:
                     error=str(exc),
                 )
             else:
-                if self._should_retry_failed_job():
+                # Retrying a stale job would acquire the winner's generation
+                # and publish the very content that lost the race.
+                if self._should_retry_failed_job() and not isinstance(exc, StalePublicationError):
                     failed_job = self._schedule_retry(job=job, attempt=attempt, error=exc, claim_token=claim_token)
                 else:
                     failed_job = self._update_job_state(
@@ -2137,6 +2140,7 @@ class ParseRuntime:
         *,
         doc_id: str,
         tenant_id: str | None = None,
+        run_id: str | None = None,
         limit: int | None = 100,
         offset: int = 0,
         query: str | None = None,
@@ -2158,6 +2162,7 @@ class ParseRuntime:
                 },
             )
             if published is not None and published["records"]["persisted"]:
+                require_formal_run(published["publication"], run_id)
                 from .api_payloads import _document_records_response
 
                 result = published["records"]
@@ -2175,15 +2180,18 @@ class ParseRuntime:
                 )
             if published is not None:
                 from .api_payloads import _document_records_projection
+                snapshot = self.get_document(doc_id=doc_id, tenant_id=normalized_tenant)
+                require_formal_run(snapshot.get("publication"), run_id)
 
                 return _document_records_projection(
-                    self.get_document(doc_id=doc_id, tenant_id=normalized_tenant),
+                    snapshot,
                     limit=limit, offset=offset, query=query, table_id=table_id,
                     quality_signal=quality_signal, field_filters=field_filters,
                     page_start=page_start, page_end=page_end,
                 )
         if latest_job is None:
             return None
+        require_formal_run(None, run_id)
         snapshot = self._minimal_document_snapshot(doc_id=doc_id, job=latest_job)
         query_document_records = getattr(self.job_store, "query_document_records", None)
         if callable(query_document_records):
@@ -3740,24 +3748,29 @@ class ParseRuntime:
         semantic_roles: Sequence[str] | None = None,
         tenant_id: str | None = None,
         index_layer: str = "primary",
+        _snapshot: Mapping[str, Any] | None = None,
     ) -> tuple[tuple[ChunkSearchHit, ...], str]:
-        latest_job = self._resolve_latest_job(doc_id=doc_id, tenant_id=tenant_id)
-        if latest_job is None:
+        snapshot = _snapshot or self.get_document(doc_id=doc_id, tenant_id=tenant_id)
+        job = snapshot["job"]
+        if job is None:
             return (), "keyword-fallback"
+        if self.run_publication_ready and not snapshot["publication"]["is_formal_version"]:
+            return (), "not_ready"
         requested_layer = _normalize_chunk_index_layer(index_layer)
         chunks = self._load_chunks_for_index_layer(
-            doc_id=doc_id,
-            tenant_id=latest_job.tenant_id,
+            snapshot=snapshot,
             layer=requested_layer,
         )
+        if chunks is None:
+            return (), "index-layer-unavailable"
         if not chunks:
             return (), "keyword-fallback"
 
         query_embedding = self._try_embed_search_query(
             query=query,
             doc_id=doc_id,
-            tenant_id=latest_job.tenant_id,
-            quota_key=latest_job.quota_key,
+            tenant_id=job.tenant_id,
+            quota_key=job.quota_key,
         )
         retrieval_mode = _resolve_retrieval_mode(
             query_embedding=query_embedding,
@@ -3797,8 +3810,8 @@ class ParseRuntime:
         candidates = tuple(ranked[: self._rerank_candidate_limit(result_limit)])
         result, rerank_applied = self._rerank_candidates(
             doc_id=doc_id,
-            tenant_id=latest_job.tenant_id,
-            quota_key=latest_job.quota_key,
+            tenant_id=job.tenant_id,
+            quota_key=job.quota_key,
             query=query,
             candidates=candidates,
             limit=result_limit,
@@ -3806,7 +3819,7 @@ class ParseRuntime:
         if rerank_applied:
             retrieval_mode = f"{retrieval_mode}+rerank"
         self._record_search_effectiveness(
-            tenant_id=latest_job.tenant_id,
+            tenant_id=job.tenant_id,
             layer=requested_layer,
             hit_count=len(result),
         )
@@ -3959,18 +3972,37 @@ class ParseRuntime:
     def _load_chunks_for_index_layer(
         self,
         *,
-        doc_id: str,
-        tenant_id: str | None,
+        snapshot: Mapping[str, Any],
         layer: str,
-    ) -> tuple[Chunk, ...]:
-        chunks = tuple(self.job_store.get_chunks(doc_id=doc_id, tenant_id=tenant_id))
-        normalized_layer = _normalize_chunk_index_layer(layer)
-        if normalized_layer == "primary":
+    ) -> tuple[Chunk, ...] | None:
+        chunks = tuple(snapshot["chunks"])
+        if layer == "primary":
             return chunks
 
+        if self.run_publication_ready:
+            # The document-wide index can already contain a different run, even
+            # with the same chunk IDs. Resolve membership and content together.
+            manifest = _as_mapping_runtime(snapshot.get("index_manifest"))
+            layers = manifest.get("layers")
+            if not isinstance(layers, (tuple, list)):
+                return None
+            for entry in layers:
+                if not isinstance(entry, Mapping) or entry.get("name") != layer:
+                    continue
+                ids = entry.get("chunk_ids")
+                if not isinstance(ids, (list, tuple)) or not all(isinstance(key, str) for key in ids):
+                    return None
+                members = set(ids)
+                selected = tuple(chunk for chunk in chunks if chunk.chunk_id in members)
+                if len(selected) != len(ids) or len(selected) != entry.get("item_count", len(ids)):
+                    return None
+                return selected
+            return None
+
+        job = snapshot["job"]
         get_layer_chunks = getattr(self.index, "get_layer_chunks", None)
         if callable(get_layer_chunks):
-            indexed_chunks = get_layer_chunks(doc_id=doc_id, layer=normalized_layer, tenant_id=tenant_id)
+            indexed_chunks = get_layer_chunks(doc_id=job.doc_id, layer=layer, tenant_id=job.tenant_id)
             if indexed_chunks is not None:
                 return tuple(indexed_chunks)
 
@@ -4005,11 +4037,14 @@ class ParseRuntime:
         semantic_roles: Sequence[str] | None = None,
         structure_tags: Sequence[str] | None = None,
         tenant_id: str | None = None,
+        _snapshot: Mapping[str, Any] | None = None,
     ) -> tuple[tuple[StructureSearchHit, ...], str]:
-        latest_job = self._resolve_latest_job(doc_id=doc_id, tenant_id=tenant_id)
-        if latest_job is None:
+        snapshot = _snapshot or self.get_document(doc_id=doc_id, tenant_id=tenant_id)
+        if snapshot["job"] is None:
             return (), "structure-keyword"
-        blocks = tuple(self.job_store.get_blocks(doc_id=doc_id, tenant_id=latest_job.tenant_id))
+        if self.run_publication_ready and not snapshot["publication"]["is_formal_version"]:
+            return (), "not_ready"
+        blocks = snapshot["blocks"]
         if not blocks:
             return (), "structure-keyword"
         entries = self._structure_entries_from_blocks(doc_id=doc_id, blocks=blocks)
@@ -4068,6 +4103,7 @@ class ParseRuntime:
         query: str,
         limit: int = 10,
         tenant_id: str | None = None,
+        _snapshot: Mapping[str, Any] | None = None,
     ) -> tuple[tuple[StructureSearchHit, ...], str]:
         hits, mode = self.search_document_structure_with_mode(
             doc_id=doc_id,
@@ -4075,6 +4111,7 @@ class ParseRuntime:
             limit=max(limit * 3, 10),
             semantic_roles=("paragraph", "body_section", "warning", "caution", "note"),
             tenant_id=tenant_id,
+            _snapshot=_snapshot,
         )
         task_hits = tuple(
             hit for hit in hits if _is_task_like_entry(hit.text, hit.semantic_role, hit.structure_tags)
@@ -4756,35 +4793,51 @@ class ParseRuntime:
         return pipeline.build_chunks(request=request, blocks=blocks)
 
     def _previous_knowledge_unit_snapshot(self, *, current_job: Any) -> dict[str, Any]:
-        previous_job = next(
-            (
-                job
-                for job in self.list_jobs(
-                    doc_id=str(getattr(current_job, "doc_id", "") or ""),
-                    tenant_id=getattr(current_job, "tenant_id", None),
-                )
-                if str(getattr(job, "job_id", "") or "") != str(getattr(current_job, "job_id", "") or "")
-                and getattr(job, "state", None) in {ParseJobState.DONE, ParseJobState.PARTIAL}
-            ),
-            None,
-        )
-        if previous_job is None:
-            return {"parse_run_id": "", "units": ()}
+        doc_id = current_job.doc_id
+        tenant_id = current_job.tenant_id
+        empty = {"parse_run_id": "", "units": ()}
         try:
-            doc_id = str(getattr(current_job, "doc_id", "") or "")
-            tenant_id = str(getattr(current_job, "tenant_id", "default") or "default")
-            blocks = tuple(self.job_store.get_blocks(doc_id=doc_id, tenant_id=tenant_id))
-            chunks = tuple(self.job_store.get_chunks(doc_id=doc_id, tenant_id=tenant_id))
-            describe_document = getattr(self.index, "describe_document", None)
-            index_manifest = (
-                describe_document(doc_id=doc_id, tenant_id=tenant_id)
-                if callable(describe_document)
-                else None
-            )
+            if self.run_publication_ready and self.run_store is not None:
+                # A newer preview can already own the live index. Read both the
+                # identity and every input to the diff from one sealed snapshot.
+                published = self.run_store.read_published_snapshot(
+                    doc_id=doc_id, tenant_id=tenant_id, view_types=("index_manifest",)
+                )
+                if published is None or not published["publication"]["is_formal_version"]:
+                    return empty
+                record = published["record"]
+                artifacts = published["artifacts"]
+                blocks, chunks = artifacts.blocks, artifacts.chunks
+                manifests = artifacts.views.get("index_manifest", ())
+                index_manifest = manifests[0] if manifests else None
+                source_version_key = str(record.source_version or (index_manifest or {}).get("source_hash") or "")
+                # The IR contract uses job IDs for both sides of the diff.
+                previous_job_id = record.job_id
+            else:
+                previous_job = next(
+                    (
+                        job
+                        for job in self.list_jobs(doc_id=doc_id, tenant_id=tenant_id)
+                        if job.job_id != current_job.job_id
+                        and job.state in {ParseJobState.DONE, ParseJobState.PARTIAL}
+                    ),
+                    None,
+                )
+                if previous_job is None:
+                    return empty
+                previous_job_id = previous_job.job_id
+                source_version_key = str((previous_job.options or {}).get("source_hash") or "")
+                blocks = tuple(self.job_store.get_blocks(doc_id=doc_id, tenant_id=tenant_id))
+                chunks = tuple(self.job_store.get_chunks(doc_id=doc_id, tenant_id=tenant_id))
+                describe_document = getattr(self.index, "describe_document", None)
+                index_manifest = (
+                    describe_document(doc_id=doc_id, tenant_id=tenant_id)
+                    if callable(describe_document)
+                    else None
+                )
             from .api_payloads import _structured_tables
             from .ir import _ir_block, _ir_tables, _knowledge_units
 
-            source_version_key = str((getattr(previous_job, "options", {}) or {}).get("source_hash") or "")
             ir_blocks = [
                 _ir_block(block, index=index, source_version_key=source_version_key)
                 for index, block in enumerate(blocks, start=1)
@@ -4804,7 +4857,7 @@ class ParseRuntime:
                 source_version_key=source_version_key,
             )
             return {
-                "parse_run_id": str(getattr(previous_job, "job_id", "") or ""),
+                "parse_run_id": previous_job_id,
                 "units": tuple(units),
             }
         except Exception as exc:  # pragma: no cover - defensive compatibility path
@@ -4814,7 +4867,7 @@ class ParseRuntime:
                 doc_id=str(getattr(current_job, "doc_id", "") or ""),
                 error=str(exc),
             )
-            return {"parse_run_id": str(getattr(previous_job, "job_id", "") or ""), "units": ()}
+            return empty
 
     def _build_index_manifest(
         self,

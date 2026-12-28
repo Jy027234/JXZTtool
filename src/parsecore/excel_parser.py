@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from .contracts import ParserAdapter
 from .models import Block, BlockType, ParseRequest, SemanticRole
-from .provider_metadata import _provider_metadata
+from .provider_metadata import _provider_metadata, source_title
 from .tables import GridCell, TableGrid, render_markdown as _render_table_markdown
 
 
@@ -254,7 +254,7 @@ class ExcelParser(ParserAdapter):
 
     def parse(self, request: ParseRequest) -> Sequence[Block]:
         document_path = Path(request.file_path)
-        blocks: list[Block] = [self._title_block(request=request, document_path=document_path)]
+        blocks: list[Block] = [self._title_block(request=request)]
         suffix = document_path.suffix.lower()
         if suffix == ".xls" or (
             suffix not in {".xlsx", ".xlsm"}
@@ -265,12 +265,12 @@ class ExcelParser(ParserAdapter):
         blocks.extend(self._parse_xlsx(request=request, document_path=document_path))
         return tuple(blocks)
 
-    def _title_block(self, *, request: ParseRequest, document_path: Path) -> Block:
+    def _title_block(self, *, request: ParseRequest) -> Block:
         return Block(
             block_id=f"{request.doc_id}-title",
             doc_id=request.doc_id,
             type=BlockType.TITLE,
-            content=document_path.stem,
+            content=source_title(request),
             metadata=_provider_metadata({
                 "page": 1,
                 "page_type": "body",

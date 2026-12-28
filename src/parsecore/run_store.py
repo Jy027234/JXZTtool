@@ -166,6 +166,16 @@ class StalePublicationError(PublishError):
     code = PUBLICATION_REJECTED_STALE
 
 
+def require_formal_run(publication: Mapping[str, Any] | None, run_id: str | None) -> None:
+    """Check the snapshot actually returned, never a separate pointer lookup."""
+    if run_id is None:
+        return
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("invalid_run_id")
+    if not publication or not publication.get("is_formal_version") or publication.get("served_run_id") != run_id:
+        raise StalePublicationError("Requested run is no longer current. Restart from the first page.")
+
+
 class PreviewRunNotAvailableError(RunStoreError):
     """A scoped run exists but is not an eligible unpublished preview."""
 
@@ -1029,6 +1039,17 @@ class SQLiteRunStore:
             policy_version = (
                 str(report.get("policy_version") or "") if report else ""
             ) or DEFAULT_VALIDATION_POLICY.version
+            # Preserve the policy-specific rejection for legacy imports.
+            if not legacy_import:
+                policy = self._policy_for(policy_version)
+
+            # A fresh generation fences the pointer, not the target's lifecycle.
+            # Only a never-published run can consume a publication generation.
+            if row["publication_status"] != PublicationStatus.UNPUBLISHED.value:
+                raise StalePublicationError(
+                    f"run {parse_run_id} is already {row['publication_status']}"
+                )
+
             effective_profile = str(profile or row["profile"] or "default")
             decision: dict[str, Any] | None = None
             if legacy_import:
@@ -1037,7 +1058,6 @@ class SQLiteRunStore:
             elif reviewed is not None and self._review_allows_publication(
                 validation_status=str(row["validation_status"] or ""), reviewed=reviewed
             ):
-                policy = self._policy_for(policy_version)
                 if (
                     not durable_index
                     and effective_profile.strip().lower()
@@ -1048,7 +1068,7 @@ class SQLiteRunStore:
                     allowed, reason = True, "reviewed_publication"
                     decision = _normalize_review_decision(reviewed)
             else:
-                allowed, reason = self._policy_for(policy_version).may_publish(
+                allowed, reason = policy.may_publish(
                     validation_status=row["validation_status"],
                     warning_codes=tuple(
                         str(code) for code in ((report or {}).get("warning_codes") or ())

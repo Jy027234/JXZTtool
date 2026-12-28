@@ -45,6 +45,7 @@ def create_export_package(
         "tenant_id": payload.get("tenant_id"),
         "schema_version": payload.get("schema_version"),
         "parse_run_id": payload.get("parse_run_id"),
+        "publication": payload.get("publication"),
         "profile": payload.get("profile"),
         "profile_resolution": payload.get("profile_resolution"),
         "state": "done",

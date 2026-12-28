@@ -32,6 +32,9 @@ parsers = [
     "rapidocr_onnxruntime>=1.2,<2",
     "xlrd>=2,<3",
 ]
+pdf-page-evidence = [
+    "PyMuPDF>=1.25,<2",
+]
 pymupdf4llm = [
     "pymupdf4llm>=0.0.17,<1",
 ]

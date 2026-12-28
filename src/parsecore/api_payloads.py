@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from .excel_parser import _excel_cell_ref
 from .ir import build_coverage_projection, build_ir_projection, rag_coverage_quality_payload
 from .models import Block, BlockType, ParseOutcome
 from .ocr_trace import build_ocr_decision_trace, ocr_decision_trace_payload
@@ -31,7 +32,6 @@ from .tables import (
     grid_from_rows,
     merge_descriptors,
     resolve_table_grid,
-    rows_from_table_payload,
 )
 
 
@@ -2799,12 +2799,18 @@ def _document_records_response(
 ) -> dict[str, Any]:
     job = snapshot.get("job")
     profile_resolution = _profile_resolution_for_document(job=job, pages=[], tables=[])
+    publication = _publication_read_context(snapshot)
+    next_offset = offset + len(items)
+    next_page = None
+    if items and limit and next_offset < total and publication.get("is_formal_version"):
+        next_page = {"run_id": publication["served_run_id"], "offset": next_offset, "limit": limit}
     return {
         "schema_version": DOCUMENT_SCHEMA_VERSION,
         "projection": "records",
         "doc_id": str(snapshot.get("doc_id") or getattr(job, "doc_id", "") or ""),
         "parse_run_id": str(getattr(job, "job_id", "") or ""),
-        "publication": _publication_read_context(snapshot),
+        "publication": publication,
+        "next_page": next_page,
         "profile": str(profile_resolution["resolved_profile"]),
         "profile_resolution": profile_resolution,
         "state": _state_value(getattr(job, "state", None)),
@@ -3315,9 +3321,7 @@ def _structured_tables(blocks: tuple[Block, ...], *, doc_id: str) -> list[dict[s
             declared_row_widths=metadata.get("source_row_col_counts"),
             raw_rows=raw_rows,
         )
-        unit = _table_unit_hint(header_values=table.get("header_values"), rows=raw_rows)
-        if unit:
-            table["unit"] = unit
+        _set_table_units(table, raw_rows)
         notes = _notes_belonging_to_table(blocks=blocks, block_index=fallback_index - 1, page_number=page_number)
         if notes:
             table["footnotes"] = notes
@@ -3346,39 +3350,67 @@ _UNIT_TOKEN_PATTERN = re.compile(
 )
 
 
-def _table_unit_hint(*, header_values: Any, rows: Sequence[Sequence[str]]) -> str:
-    """The measurement unit a table states about itself, if it states one.
-
-    A unit is a fact about the values, so it travels with the table (and with the
-    records read from it) instead of being guessed per cell.  Only an explicit
-    statement counts: a bracketed token in a header cell or a ``单位``/``Unit``
-    label.  A coordinate unit such as the region's ``pt`` is not one of these.
-    """
-
-    candidates: list[str] = []
-    if isinstance(header_values, Sequence) and not isinstance(header_values, (str, bytes, bytearray)):
-        candidates.extend(str(value or "") for value in header_values)
-    for row in list(rows)[:2]:
-        if isinstance(row, Sequence) and not isinstance(row, (str, bytes, bytearray)):
-            candidates.extend(str(value or "") for value in row)
-    for text in candidates:
-        normalized = " ".join(text.split())
-        if not normalized:
+def _header_unit(text: str) -> str:
+    for pattern in _TABLE_UNIT_PATTERNS:
+        match = pattern.search(text)
+        if not match:
             continue
-        for pattern in _TABLE_UNIT_PATTERNS:
-            match = pattern.search(normalized)
-            if not match:
-                continue
-            unit = str(match.group("unit") or "").strip()
-            # "Table 1)" / "(continued)" style tokens are not units, a token made
-            # only of punctuation carries nothing, and a single letter is a marker
-            # ("(a)") rather than a unit.
-            if not unit or not _UNIT_TOKEN_PATTERN.match(unit):
-                continue
-            if len(unit) < 2 or unit.lower() in {"continued", "cont", "contd", "续", "续表"}:
-                continue
+        unit = match.group("unit")
+        # Keep common one-character units, without interpreting note markers
+        # such as "(a)" or row labels such as "(25)" as measurements.
+        if len(unit) == 1:
+            return unit if unit in "hsmgLKNAWVFJΩ%‰°米秒克吨元件个次台" else ""
+        if _UNIT_TOKEN_PATTERN.fullmatch(unit) and unit.lower() not in {"continued", "cont", "contd", "续表"}:
             return unit
     return ""
+
+
+def _table_unit_hint(*, header_values: Any, rows: Sequence[Sequence[str]]) -> str:
+    headers = header_values if isinstance(header_values, (tuple, list)) else []
+    _, unit = _header_units([headers, *rows[:1]])
+    return unit
+
+
+def _header_units(levels: Sequence[Sequence[str]]) -> tuple[list[str | None], str]:
+    """A conflicting column has no known unit and prevents a shared unit."""
+    columns: list[set[str]] = [set() for _ in range(max(map(len, levels), default=0))]
+    for row in levels:
+        for units, value in zip(columns, row):
+            if unit := _header_unit(str(value or "").strip()):
+                units.add(unit)
+    distinct = set().union(*columns)
+    by_column = [next(iter(units)) if len(units) == 1 else None for units in columns]
+    return by_column, next(iter(distinct)) if len(distinct) == 1 else ""
+
+
+def _set_table_units(table: dict[str, Any], rows: list[list[str]]) -> None:
+    """Keep header levels separate so a parent unit survives a subheading."""
+    columns, shared = _header_units([_table_header(table), *rows[:table["header_rows"]]])
+    if any(columns):
+        table["column_units"] = columns
+    if shared:
+        table["unit"] = shared
+
+
+def _excel_grid_origin(table: Mapping[str, Any], grid: TableGrid) -> tuple[int, int] | None:
+    # cell_range excludes the optional title row. source_cell_range includes it.
+    if not table.get("sheet_name"):
+        return None
+    match = re.fullmatch(r"([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})", str(table.get("cell_range")))
+    if not match:
+        return None
+
+    def column_number(letters: str) -> int:
+        number = 0
+        for letter in letters:
+            number = number * 26 + ord(letter) - ord("A") + 1
+        return number
+
+    row, col = int(match[2]), column_number(match[1])
+    if not (row + grid.row_count - 1 <= int(match[4]) <= 1048576
+            and col + grid.column_count - 1 <= column_number(match[3]) <= 16384):
+        return None
+    return row, col
 
 
 def _notes_belonging_to_table(
@@ -3493,7 +3525,8 @@ def _structured_records(
         if not isinstance(table, dict):
             continue
         table_id = str(table.get("table_id") or "")
-        rows = rows_from_table_payload(table)
+        grid = resolve_table_grid(table)
+        rows = grid.rows()
         if not rows:
             continue
         page_number = _safe_int(table.get("page_number"), default=1)
@@ -3506,13 +3539,20 @@ def _structured_records(
             # field name, or the second level (a unit, a sub-part) is dropped and
             # two columns become indistinguishable.
             headers = _stable_record_headers(
-                resolve_table_grid(table).header_values(header_rows),
+                grid.header_values(header_rows),
                 _record_col_count(rows),
             )
         elif header_rows > 0:
             headers = _stable_record_headers(rows[0], _record_col_count(rows))
         else:
             headers = _stable_record_headers([], _record_col_count(rows))
+        field_units = {name: unit for name, unit in zip(headers, table.get("column_units", ())) if unit}
+        origin = _excel_grid_origin(table, grid)
+        if origin:
+            merged_origins = {
+                (cell.row_index, cell.col_index): (cell.origin_row, cell.origin_col)
+                for cell in grid.cells if cell.continuation
+            }
         first_data_row = min(len(rows), header_rows) if header_rows > 0 else 0
         for row_index, row in enumerate(rows[first_data_row:], start=first_data_row):
             if not any(str(cell or "").strip() for cell in row):
@@ -3538,6 +3578,18 @@ def _structured_records(
                 "normalized_text": _normalize_record_text(raw_text),
                 "quality_signal_codes": signal_codes_by_row.get((table_id, row_index), []),
             }
+            if field_units:
+                record["field_units"] = dict(field_units)
+            if origin:
+                locators = {}
+                for col_index, name in enumerate(headers):
+                    position = (row_index, col_index)
+                    source_row, source_col = merged_origins.get(position, position)
+                    locators[name] = {
+                        "sheet_name": table["sheet_name"],
+                        "cell": _excel_cell_ref(origin[0] + source_row, origin[1] + source_col),
+                    }
+                record["field_locators"] = locators
             for key in ("section", "sheet_name", "table_title", "table_type", "unit"):
                 if table.get(key) is not None:
                     record[key] = table.get(key)
@@ -3652,7 +3704,8 @@ def _logical_tables(tables: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
             "parts": part_reports,
             "warnings": warnings,
         }
-        for key in ("table_title", "table_type", "unit", "footnotes", "source_parser"):
+        _set_table_units(entry, merged_rows)
+        for key in ("table_title", "table_type", "footnotes", "source_parser"):
             if ordered[0].get(key) is not None:
                 entry[key] = ordered[0].get(key)
         logical.append(entry)
@@ -3829,17 +3882,24 @@ def _merge_continuation_records(
         for row_index in range(row_count):
             base = part_records[0][row_index]
             fields = dict(base.get("fields") or {})
+            metadata = {key: dict(base.get(key) or {}) for key in ("field_units", "field_locators")}
             raw_cells = list(base.get("raw_cells") or [])
             signal_codes = list(base.get("quality_signal_codes") or [])
             for part_index in range(1, len(part_records)):
-                part = parts[part_index]
+                other = part_records[part_index][row_index]
                 page = pages[part_index]
-                for key, value in (part_records[part_index][row_index].get("fields") or {}).items():
+                for key, value in (other.get("fields") or {}).items():
                     name = key if key not in fields else f"{key}__p{page}"
                     fields[name] = value
-                raw_cells.extend(part_records[part_index][row_index].get("raw_cells") or [])
-                signal_codes.extend(part_records[part_index][row_index].get("quality_signal_codes") or [])
+                    for attribute, mapping in metadata.items():
+                        if key in other.get(attribute, {}):
+                            mapping[name] = other[attribute][key]
+                raw_cells.extend(other.get("raw_cells") or [])
+                signal_codes.extend(other.get("quality_signal_codes") or [])
             merged = dict(base)
+            merged.update({key: mapping for key, mapping in metadata.items() if mapping})
+            if len(set(metadata["field_units"].values())) > 1:
+                merged.pop("unit", None)
             merged["record_id"] = f"{group_id}:r{base.get('row_index')}"
             merged["fields"] = fields
             merged["raw_cells"] = raw_cells

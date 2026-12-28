@@ -32,6 +32,7 @@ from .provider_metadata import (
     _BUILTIN_ADAPTER_VERSION,
     _BUILTIN_PROVIDER_VERSION,
     _provider_metadata,
+    source_title,
 )
 from .garble import detect_page_garble_reason
 from .models import Block, BlockType, ParseRequest, SemanticRole
@@ -42,6 +43,7 @@ from .ocr_cache import (
     ocr_cache_identity,
 )
 from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence
+from .pdf_page_evidence import extract_pdf_pages
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
 from .pdf_table_rows import (
     PdfIplRowExtractionError,
@@ -887,7 +889,7 @@ class DocxParser(ParserAdapter):
                 block_id=f"{request.doc_id}-title",
                 doc_id=request.doc_id,
                 type=BlockType.TITLE,
-                content=document_path.stem,
+                content=source_title(request),
                 metadata=_provider_metadata({
                     "page": 1,
                     "page_type": "body",
@@ -1044,13 +1046,13 @@ class TextParser(ParserAdapter):
                 source_kind="markdown_native",
                 provider_runtime_metadata={"frontmatter_removed": frontmatter_removed, "page_mapping": "text_document"},
             )
-        paragraphs = [item.strip() for item in text.split("\n\n") if item.strip()]
+        paragraphs = [item.strip() for item in text.lstrip("\ufeff").split("\n\n") if item.strip()]
         blocks: list[Block] = [
             Block(
                 block_id=f"{request.doc_id}-title",
                 doc_id=request.doc_id,
                 type=BlockType.TITLE,
-                content=Path(request.file_path).stem,
+                content=source_title(request),
                 metadata=_provider_metadata({
                     "page": 1,
                     "page_type": "body",
@@ -1092,7 +1094,7 @@ def _build_markdown_provider_blocks(
             block_id=f"{request.doc_id}-title",
             doc_id=request.doc_id,
             type=BlockType.TITLE,
-            content=Path(request.file_path).stem,
+            content=source_title(request),
             metadata=_provider_metadata({
                 "page": 1,
                 "page_type": "body",
@@ -1480,6 +1482,8 @@ class PdfTextParser(ParserAdapter):
         # enabled in repo config so only obviously broken PDF pages fall back
         # to OCR while healthy digital text pages stay on the native path.
         self._ocr_bad_pages_enabled = bool(post_process.get("ocr_bad_pages", False))
+        self._header_evidence = post_process.get("header_evidence") is True
+        self._page_evidence = post_process.get("page_evidence") is True
         self._ocr_bad_page_min_cid_tokens = int(
             post_process.get("ocr_bad_page_min_cid_tokens", 5)
         )
@@ -2202,7 +2206,7 @@ class PdfTextParser(ParserAdapter):
                 block_id=f"{request.doc_id}-title",
                 doc_id=request.doc_id,
                 type=BlockType.TITLE,
-                content=Path(request.file_path).stem,
+                content=source_title(request),
                 metadata=_provider_metadata({
                     "page": 1,
                     "page_type": "body",
@@ -2484,9 +2488,98 @@ class PdfTextParser(ParserAdapter):
         _link_table_continuations(blocks, doc_id=request.doc_id)
         if len(blocks) == 1:
             raise RuntimeError("No extractable text found in PDF")
+        header_enabled = request.options.get("header_evidence", self._header_evidence) is True
+        page_enabled = request.options.get("page_evidence", self._page_evidence) is True
+        if header_enabled or page_enabled:
+            # Store once on the document title, outside paragraph reading order.
+            # Use the local provider only. A header retry must not send a page
+            # to a remote service or bypass the request's OCR opt-out.
+            engine = None
+            if effective_ocr_bad_pages_enabled and self._ocr_provider_settings.provider.lower() in {
+                "rapidocr", "rapidocr-onnxruntime", "rapidocr_onnxruntime",
+            }:
+                engine, _, _ = self._ensure_pdf_ocr_engine()
+            if header_enabled:
+                blocks[0].metadata["header_evidence"] = _pdf_header_evidence(
+                    request.file_path, engine=engine, threshold=self._ocr_confidence_threshold,
+                    ocr_requested=effective_ocr_bad_pages_enabled,
+                )
+            if page_enabled:
+                blocks[0].metadata["page_evidence"] = extract_pdf_pages(
+                    request.file_path, ocr_requested=effective_ocr_bad_pages_enabled,
+                    recognize=partial(_page_ocr, engine, self._ocr_confidence_threshold)
+                    if engine is not None else None,
+                )
         result = tuple(blocks)
         self._store_cached_blocks(request, result)
         return result
+
+
+def _page_ocr(engine, threshold, image, width, height):
+    if isinstance(engine, RapidOcrEngineAdapter):
+        detected, _ = engine(image, full_pdf_page=True)
+    else:
+        detected, _ = engine(image)
+    lines = _collect_ocr_lines(detected, confidence_threshold=threshold,
+                               column_count_hint=1, page_width=image.shape[1])
+    records = _ocr_line_records(
+        [lines], rendered_width=image.shape[1], rendered_height=image.shape[0],
+        page_width=width, page_height=height,
+    )
+    return [{"text": row["text"], "bbox": list(row["bbox"]), "confidence": row["confidence"]}
+            for row in records]
+
+
+def _pdf_header_evidence(file_path, *, engine, threshold, ocr_requested):
+    """Keep first-page words and unmerged local OCR boxes in displayed PDF points."""
+    header = {"page": 1, "coordinate_system": "display_pt_top_left", "channels": []}
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(file_path, pages=[1]) as document:
+            page = document.pages[0]
+            width, height = float(page.width), float(page.height)
+            left, top = page.bbox[:2]
+            # pdfplumber renders the full page before clipping. Bound both
+            # dimensions and the initial raster size for unusual page formats.
+            if min(width, height) <= 0 or max(width, height) > 2400 or width * height > 2_000_000:
+                return {**header, "error": "unsupported_page_size"}
+            header.update(width=width, height=height, rotation=int(page.rotation or 0))
+            crop = page.crop((left, top, left + width, top + height * 0.4))
+            words = [
+                {"text": word["text"], "confidence": None,
+                 "bbox": [round(word["x0"] - left, 3), round(word["top"] - top, 3),
+                          round(word["x1"] - left, 3), round(word["bottom"] - top, 3)]}
+                for word in crop.extract_words()
+            ]
+            if words:
+                header["channels"].append({"name": "native", "tokens": words})
+            if not ocr_requested:
+                return header
+            if engine is None:
+                return {**header, "error": "local_ocr_unavailable"}
+            import numpy as np
+
+            # Image-only forms have no native observation to corroborate
+            # short tokens. Supply a third scale without lowering confidence.
+            for dpi in ((144, 216) if words else (144, 180, 216)):
+                image = crop.to_image(resolution=dpi, antialias=True).original
+                detected, _ = engine(np.asarray(image))
+                lines = _collect_ocr_lines(detected, confidence_threshold=threshold,
+                                           column_count_hint=1, page_width=image.width)
+                records = _ocr_line_records(
+                    [lines], rendered_width=image.width, rendered_height=image.height,
+                    page_width=width, page_height=height, source_height=crop.height,
+                )
+                header["channels"].append({
+                    "name": f"ocr_{dpi}",
+                    "tokens": [{"text": row["text"], "bbox": list(row["bbox"]),
+                                "confidence": row["confidence"]} for row in records],
+                })
+    except Exception as exc:
+        # Optional evidence must not destroy an otherwise readable document.
+        return {**header, "error": _classify_ocr_error(exc)}
+    return header
 
 
 def _table_row_labels(cells: Sequence[Sequence[str]], *, header_rows: int = 1) -> tuple[str, ...]:
@@ -4567,7 +4660,9 @@ def _build_docling_provider_blocks(
     if not items:
         return None
 
-    display_name = str(getattr(document, "name", "") or Path(request.file_path).stem)
+    display_name = str(getattr(document, "name", "") or "")
+    if not display_name or display_name in {Path(request.file_path).name, Path(request.file_path).stem}:
+        display_name = source_title(request)
     blocks: list[Block] = [
         Block(
             block_id=f"{request.doc_id}-title",
@@ -4899,7 +4994,7 @@ class ImageOcrParser(ParserAdapter):
                 block_id=f"{request.doc_id}-title",
                 doc_id=request.doc_id,
                 type=BlockType.TITLE,
-                content=document_path.stem,
+                content=source_title(request),
                 metadata=_provider_metadata({
                     "page": 1,
                     "semantic_role": SemanticRole.TITLE.value,
