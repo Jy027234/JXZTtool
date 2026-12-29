@@ -21,6 +21,7 @@ from tools.provider_comparison_report import (
     render_markdown,
 )
 from parsecore.models import Block, BlockType
+from parsecore import api_payloads
 
 
 PROVIDER_COMPARE_CONFIG = """
@@ -686,6 +687,148 @@ class ProviderComparisonReportTests(unittest.TestCase):
         self.assertIn("2.test", markdown)
         self.assertIn("2026-06-local-provider-adapter", markdown)
         self.assertIn("converter_cache_state", markdown)
+
+    def test_cli_shares_extraction_across_profiles_but_reprojects_each_sample(self) -> None:
+        conversions = []
+
+        class Converter:
+            def convert(self, path: str) -> object:
+                conversions.append(path)
+                page = SimpleNamespace(page_no=1, export_to_markdown=lambda: "| A | B |\n|---|---|\n| 1 | 2 |")
+                return SimpleNamespace(document=SimpleNamespace(pages=[page]))
+
+        config = DOCLING_PROVIDER_COMPARE_CONFIG.replace(
+            'profiles = ["default", "table-heavy"]',
+            'profiles = ["default", "table-heavy", "large-pdf-catalog"]',
+        ) + """
+
+[[parsers]]
+name = "pymupdf4llm-local"
+media_types = ["application/pdf"]
+extensions = [".pdf"]
+"""
+        profiles = ["default", "table-heavy", "large-pdf-catalog"]
+        output = io.StringIO()
+        with TemporaryWorkspace(config) as workspace, patch.dict(sys.modules, _install_fake_docling(Converter)):
+            sample = workspace.create_pdf("shared.pdf", [["A B"]])
+            suite = workspace.create_text_file("suite.json", json.dumps({
+                "samples": [{"path": sample.name, "profile": profile} for profile in profiles],
+            }))
+            with (
+                patch("parsecore.parsers._load_pymupdf4llm") as module,
+                patch("parsecore.api_payloads.build_ir_projection", wraps=api_payloads.build_ir_projection) as ir,
+                patch("parsecore.api_payloads.build_coverage_projection", wraps=api_payloads.build_coverage_projection) as coverage,
+                redirect_stdout(output),
+            ):
+                module.return_value.__version__ = "test"
+                module.return_value.to_markdown.return_value = "Synthetic text"
+                status = provider_comparison_main([
+                    "--config", str(workspace.config_path), "--suite", str(suite),
+                    "--provider", "docling-local,pymupdf4llm-local",
+                ])
+            self.assertEqual(status, 0)
+            self.assertEqual(len(conversions), 1)
+            self.assertEqual(module.return_value.to_markdown.call_count, 1)
+            self.assertEqual(ir.call_count, 6)
+            self.assertEqual(coverage.call_count, 0)
+            report = json.loads(output.getvalue())
+            for call in ir.call_args_list:
+                snapshot = call.kwargs["snapshot"]
+                index = int(snapshot["doc_id"].split("-")[1])
+                provider_id = snapshot["doc_id"].split("-", 2)[2]
+                result = next(p for p in report["samples"][index - 1]["providers"]
+                              if p["provider_id"] == provider_id)
+                standalone = api_payloads._document_projection(snapshot, projection="coverage")
+                self.assertEqual(result["coverage_summary"], standalone["coverage"]["summary"])
+                self.assertEqual(result["rag_coverage_quality"], standalone["rag_coverage_quality"])
+                self.assertEqual(result["provider_report"], api_payloads._document_providers_projection(snapshot))
+
+        self.assertEqual(report["summary"]["shared_parse_evaluations"], 4)
+        self.assertEqual(report["summary"]["completed_provider_runs"], 6)
+        self.assertEqual(report["summary"]["converter_cache"]["observations"], 1)
+        self.assertIn("shared from sample 1", render_markdown(report))
+        for index, entry in enumerate(report["samples"], 1):
+            for position, provider in enumerate(entry["providers"]):
+                self.assertEqual(provider["provider_report"]["profile_resolution"]["requested_profile"], profiles[index - 1])
+                self.assertTrue(all(e["block_id"].startswith(f"compare-{index}-") for e in provider["gold_evidence"]))
+                if index > 1:
+                    self.assertEqual(provider["parse_source_sample_index"], 1)
+                    self.assertEqual(provider["source_elapsed_s"], report["samples"][0]["providers"][position]["elapsed_s"])
+                    self.assertIsNone(provider["elapsed_s"])
+                    self.assertIsNone(provider["provider_report"]["providers"][0]["provider_elapsed_s"])
+                    self.assertNotIn("converter_cache_hit", provider)
+
+    def test_separate_baselines_share_default_profile_but_repeated_baseline_runs_again(self) -> None:
+        conversions = []
+
+        class Converter:
+            def convert(self, path: str) -> object:
+                conversions.append(path)
+                page = SimpleNamespace(page_no=1, export_to_markdown=lambda: "Synthetic text")
+                return SimpleNamespace(document=SimpleNamespace(pages=[page]))
+
+        with TemporaryWorkspace(DOCLING_PROVIDER_COMPARE_CONFIG) as workspace, patch.dict(
+            sys.modules, _install_fake_docling(Converter)
+        ):
+            sample = workspace.create_pdf("shared.pdf", [["A"]])
+            for name in ("a", "b", "c"):
+                workspace.create_text_file(f"{name}.json", json.dumps({"fixtures": [{"path": sample.name}]}))
+            for names, calls in [(("a", "b", "c"), 1), (("a", "a"), 2)]:
+                suite = workspace.create_text_file("suite.json", json.dumps({
+                    "samples": [{"baseline": f"{name}.json"} for name in names],
+                }))
+                conversions.clear()
+                report = build_report(config=workspace.config_path, suite=suite, providers=["docling-local"])
+                self.assertEqual(len(conversions), calls)
+                self.assertEqual(report["summary"]["completed_provider_runs"], len(names))
+                self.assertEqual(report["summary"]["shared_parse_evaluations"], len(names) - calls)
+                self.assertEqual([item["source"] for item in report["samples"]],
+                                 [f"baseline:{name}.json" for name in names])
+
+    def test_shared_parse_excludes_repeats_benchmarks_page_parts_and_changed_inputs(self) -> None:
+        conversions = []
+
+        class Converter:
+            def convert(self, path: str) -> object:
+                conversions.append(path)
+                page = SimpleNamespace(page_no=1, export_to_markdown=lambda: "Synthetic text")
+                return SimpleNamespace(document=SimpleNamespace(pages=[page]))
+
+        with TemporaryWorkspace(DOCLING_PROVIDER_COMPARE_CONFIG) as workspace, patch.dict(
+            sys.modules, _install_fake_docling(Converter)
+        ):
+            sample = workspace.create_pdf("shared.pdf", [["A"]])
+            for profile, options, extra in [
+                ("default", {}, {}),
+                ("table-heavy", {"track_python_memory": True}, {}),
+                ("table-heavy", {"reuse_parser_instances": True}, {}),
+                ("table-heavy", {}, {"page_range": [1, 1]}),
+            ]:
+                suite = workspace.create_text_file("suite.json", json.dumps({"samples": [
+                    {"path": sample.name, "profile": "default"},
+                    {"path": sample.name, "profile": profile, **extra},
+                ]}))
+                conversions.clear()
+                result = build_report(config=workspace.config_path, suite=suite, providers=["docling-local"], **options)
+                self.assertEqual(len(conversions), 2)
+                self.assertEqual(result["summary"]["shared_parse_evaluations"], 0)
+
+            suite = workspace.create_text_file("suite.json", json.dumps({"samples": [
+                {"path": sample.name, "profile": "default"},
+                {"path": sample.name, "profile": "table-heavy"},
+            ]}))
+            original = provider_comparison_report._sample_report
+
+            def change_input(**kwargs):
+                result = original(**kwargs)
+                workspace.create_pdf("shared.pdf", [["B"]])
+                return result
+
+            conversions.clear()
+            with patch.object(provider_comparison_report, "_sample_report", side_effect=change_input):
+                result = build_report(config=workspace.config_path, suite=suite, providers=["docling-local"])
+            self.assertEqual(len(conversions), 2)
+            self.assertEqual(result["summary"]["shared_parse_evaluations"], 0)
 
     def test_build_report_can_reuse_parser_instances_for_candidate_warm_state(self) -> None:
         class FakeDocumentConverter:

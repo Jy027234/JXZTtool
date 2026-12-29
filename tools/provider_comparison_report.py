@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from copy import deepcopy
+import hashlib
 import json
 import mimetypes
 import os
@@ -34,7 +36,12 @@ from parsecore.config import (  # noqa: E402
     local_provider_route_plan_payload,
 )
 from parsecore.models import Block, BlockType, ParseJob, ParseJobState, ParseRequest  # noqa: E402
-from parsecore.parsers import build_parser, build_parser_or_placeholder  # noqa: E402
+from parsecore.parsers import (  # noqa: E402
+    DoclingParser,
+    PyMuPdf4LlmParser,
+    build_parser,
+    build_parser_or_placeholder,
+)
 from parsecore.pdf_parts import create_pdf_part_file  # noqa: E402
 from parsecore.provider_failures import classify_provider_failure  # noqa: E402
 from parsecore.stubs import FakeEmbeddingProvider, ParagraphChunkBuilder  # noqa: E402
@@ -162,7 +169,7 @@ def _rank_completed_providers(
         key=lambda item: (
             -float(item.get("provider_score") if item.get("provider_score") is not None else 0.0),
             0 if primary and str(item.get("provider_id") or "") == primary else 1,
-            float(item.get("elapsed_s") or 0.0),
+            float(item.get("source_elapsed_s", item.get("elapsed_s")) or 0.0),
             str(item.get("provider_id") or ""),
         ),
     )
@@ -750,6 +757,41 @@ def _gold_evidence(blocks: Sequence[Block]) -> list[dict[str, Any]]:
     return evidence
 
 
+@dataclass(frozen=True)
+class _ProfileParse:
+    sample_index: int
+    elapsed_s: float
+    blocks: tuple[Block, ...]
+
+
+def _same_pdf_key(parser: Any, provider_id: str, path: Path) -> tuple[str, str, bytes] | None:
+    # Only these built-in adapters ignore the requested profile during
+    # extraction. The provider configuration is fixed for one build_report.
+    if type(parser) not in (DoclingParser, PyMuPdf4LlmParser) or path.suffix.lower() != ".pdf":
+        return None
+    if path.parent.name in {"_api_uploads", "_api_transient"}:
+        return None  # source_title can include the request doc_id
+    try:
+        with path.open("rb") as stream:
+            return provider_id, str(path), hashlib.file_digest(stream, "sha256").digest()
+    except OSError:
+        return None  # let the parser report normal input errors
+
+
+def _profile_blocks(source: _ProfileParse, doc_id: str) -> tuple[Block, ...]:
+    # Both built-ins generate <doc_id>-<suffix> IDs, with no document IDs
+    # in the block metadata. Nested tables must not alias another report.
+    return tuple(
+        replace(
+            block,
+            doc_id=doc_id,
+            block_id=doc_id + block.block_id[len(block.doc_id):],
+            metadata=deepcopy(block.metadata),
+        )
+        for block in source.blocks
+    )
+
+
 def _run_provider(
     *,
     settings: Any,
@@ -764,6 +806,7 @@ def _run_provider(
     track_python_memory: bool,
     include_table_evidence: bool = False,
     parser_cache: dict[str, Any] | None = None,
+    profile_parses: dict[tuple[str, str, bytes], _ProfileParse] | None = None,
 ) -> dict[str, Any]:
     parser_config = parser_settings.get(provider_id)
     if parser_config is None:
@@ -809,6 +852,8 @@ def _run_provider(
         tenant_id="provider-comparison",
         quota_key="compare",
     )
+    key = _same_pdf_key(parser, provider_id, path) if profile_parses is not None else None
+    source = profile_parses.get(key) if profile_parses is not None and key else None
     started = time.perf_counter()
     # tracemalloc instruments Python allocations and can materially slow
     # native PDF engines (notably pymupdf4llm). Keep it opt-in so elapsed_s is
@@ -818,7 +863,7 @@ def _run_provider(
     if tracemalloc_started_here:
         tracemalloc.start()
     try:
-        raw_blocks = tuple(parser.parse(request))
+        raw_blocks = _profile_blocks(source, doc_id) if source else tuple(parser.parse(request))
         _current_bytes, peak_bytes = tracemalloc.get_traced_memory() if track_python_memory else (0, 0)
     except Exception as exc:
         _current_bytes, peak_bytes = tracemalloc.get_traced_memory() if track_python_memory else (0, 0)
@@ -833,11 +878,17 @@ def _run_provider(
             "failure_category": _provider_failure_category(exc),
             "error": str(exc),
         }
-    elapsed_s = _round(time.perf_counter() - started)
+    elapsed_s = None if source else _round(time.perf_counter() - started)
     if tracemalloc_started_here:
         tracemalloc.stop()
     peak_kb = _round(peak_bytes / 1024) if track_python_memory else None
-    converter_observation = _converter_runtime_observation(raw_blocks)
+    if (
+        profile_parses is not None and key and source is None and raw_blocks
+        and all(b.doc_id == doc_id and b.block_id.startswith(doc_id + "-") for b in raw_blocks)
+        and key == _same_pdf_key(parser, provider_id, path)
+    ):
+        profile_parses[key] = _ProfileParse(sample_index, elapsed_s, raw_blocks)
+    converter_observation = {} if source else _converter_runtime_observation(raw_blocks)
     parse_cache_observation = _parse_cache_runtime_observation(raw_blocks)
     normalized_blocks = raw_blocks
     if page_range is not None:
@@ -847,7 +898,9 @@ def _run_provider(
             page_range=page_range,
             source_path=path,
         )
-    blocks = _annotate_first_block(normalized_blocks, elapsed_s=elapsed_s, peak_kb=peak_kb)
+    blocks = normalized_blocks if source else _annotate_first_block(
+        normalized_blocks, elapsed_s=elapsed_s, peak_kb=peak_kb,
+    )
     raw_chunks = tuple(ParagraphChunkBuilder().build(doc_id=doc_id, blocks=blocks))
     chunks = tuple(FakeEmbeddingProvider().embed(doc_id=doc_id, chunks=raw_chunks))
     job = _parse_job_with_page_range(
@@ -859,8 +912,7 @@ def _run_provider(
     )
     snapshot = _snapshot(settings=settings, job=job, blocks=blocks, chunks=chunks)
     ir = _document_projection(snapshot, projection="ir")
-    coverage = _document_projection(snapshot, projection="coverage")
-    provider_report = _document_providers_projection(snapshot)
+    provider_report = _document_providers_projection(snapshot, ir=ir)
     provider_identity = _provider_identity_payload(
         provider_id=provider_id,
         provider_report=provider_report,
@@ -886,13 +938,16 @@ def _run_provider(
             "blocks": len(ir.get("blocks") or []),
             "knowledge_units": len(ir.get("knowledge_units") or []),
         },
-        "coverage_summary": (coverage.get("coverage") or {}).get("summary") or {},
-        "rag_coverage_quality": coverage.get("rag_coverage_quality") or {},
+        "coverage_summary": (ir.get("coverage") or {}).get("summary") or {},
+        "rag_coverage_quality": ir.get("rag_coverage_quality") or {},
         "provider_report": provider_report,
         "gold_evidence": _gold_evidence(blocks),
         "provider_score": ranking.get("score"),
         "recommendation": ranking.get("recommendation"),
     }
+    if source:
+        result["parse_source_sample_index"] = source.sample_index
+        result["source_elapsed_s"] = source.elapsed_s
     if include_table_evidence:
         result["table_evidence"] = {"tables": ir["tables"], "records": _records_from_snapshot(snapshot)}
     return result
@@ -913,6 +968,7 @@ def _sample_report(
     track_python_memory: bool,
     include_table_evidence: bool = False,
     parser_cache: dict[str, Any] | None = None,
+    profile_parses: dict[tuple[str, str, bytes], _ProfileParse] | None = None,
 ) -> dict[str, Any]:
     selection_mode = "explicit" if providers else "route_plan"
     media_type = _media_type_for(path)
@@ -950,6 +1006,7 @@ def _sample_report(
             track_python_memory=track_python_memory,
             include_table_evidence=include_table_evidence,
             parser_cache=parser_cache,
+            profile_parses=profile_parses,
         )
         for provider_id in provider_ids
     ]
@@ -1958,6 +2015,21 @@ def build_report(
     ) as temp_root:
         temp_dir = Path(temp_root)
         parser_cache: dict[str, Any] | None = {} if reuse_parser_instances else None
+        # The suite loader passes only source, profile, provider selection and
+        # page range from a baseline. Distinct baselines can reference the
+        # same full PDF without overriding its profile. Keep repeated trials,
+        # page parts and warm/memory benchmarks independent.
+        profile_parses: dict[tuple[str, str, bytes], _ProfileParse] = {}
+        shared_paths: set[Path] = set()
+        if suite and not (reuse_parser_instances or track_python_memory or default_page_range):
+            trials_by_path: dict[Path, list[tuple[str, str]]] = {}
+            for spec in sample_specs:
+                if spec.page_start is None and spec.page_end is None:
+                    trials_by_path.setdefault(spec.path, []).append((spec.source, spec.profile or profile))
+            shared_paths = {
+                path for path, trials in trials_by_path.items()
+                if len(trials) > 1 and len(trials) == len(set(trials))
+            }
         sample_reports: list[dict[str, Any]] = []
         for index, sample in enumerate(sample_specs, start=1):
             if progress:
@@ -1997,6 +2069,10 @@ def build_report(
                 track_python_memory=track_python_memory,
                 include_table_evidence=include_table_evidence,
                 parser_cache=parser_cache,
+                profile_parses=(
+                    profile_parses if sample.path in shared_paths
+                    and sample.page_start is None and sample.page_end is None else None
+                ),
             )
             sample_reports.append(sample_report)
             if progress:
@@ -2075,6 +2151,7 @@ def build_report(
         "summary": {
             "sample_count": len(sample_reports),
             "provider_run_count": len(provider_runs),
+            "shared_parse_evaluations": sum("parse_source_sample_index" in p for p in provider_runs),
             "completed_provider_runs": len([item for item in provider_runs if item.get("status") == "done"]),
             "failed_provider_runs": len([item for item in provider_runs if item.get("status") == "failed"]),
             "skipped_provider_runs": len([item for item in provider_runs if item.get("status") == "skipped"]),
@@ -2103,6 +2180,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"- gate_policy: `{json.dumps(payload.get('gate_policy') or {}, ensure_ascii=False)}`",
         f"- samples: {summary.get('sample_count', 0)}",
         f"- completed_provider_runs: {summary.get('completed_provider_runs', 0)}",
+        f"- shared_parse_evaluations: {summary.get('shared_parse_evaluations', 0)}",
         f"- failed_provider_runs: {summary.get('failed_provider_runs', 0)}",
         f"- skipped_provider_runs: {summary.get('skipped_provider_runs', 0)}",
         f"- failure_categories: `{json.dumps(summary.get('failure_categories') or {}, ensure_ascii=False)}`",
@@ -2233,7 +2311,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
                     converter_cache_state=provider.get("converter_cache_state", "") or "-",
                     parse_cache_state=provider.get("parse_cache_state", "") or "-",
                     score=provider.get("provider_score", ""),
-                    elapsed_s=provider.get("elapsed_s", ""),
+                    elapsed_s=(
+                        f"shared from sample {provider['parse_source_sample_index']}"
+                        if "parse_source_sample_index" in provider else provider.get("elapsed_s", "")
+                    ),
                     blocks=provider.get("blocks", ""),
                     chunks=provider.get("chunks", ""),
                     tables=provider.get("tables", ""),

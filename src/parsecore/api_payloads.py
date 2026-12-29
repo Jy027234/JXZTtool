@@ -1458,8 +1458,12 @@ def _contract_fingerprint(value: Any) -> Any:
 
 
 
-def _document_providers_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
-    ir = _document_projection(snapshot, projection="ir")
+def _document_providers_projection(
+    snapshot: dict[str, Any], *, ir: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Summarize provider use, optionally reusing this snapshot's existing IR."""
+    if ir is None:
+        ir = _document_projection(snapshot, projection="ir")
     blocks = [dict(block) for block in ir.get("blocks", []) if isinstance(block, Mapping)]
     tables = [dict(table) for table in ir.get("tables", []) if isinstance(table, Mapping)]
     figures = [dict(figure) for figure in ir.get("figures", []) if isinstance(figure, Mapping)]
