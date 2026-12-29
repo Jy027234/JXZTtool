@@ -745,6 +745,22 @@ def _check_drift(
     be = baseline.get("embedding_quality") or {}
     ce = candidate.get("embedding_quality") or {}
 
+    # A stable number of block starts can hide a lost continuation page.
+    # Compare physical sources separately and keep the legacy start-page gate.
+    if bq.get("source_pdf_page_count"):
+        if cq.get("source_pdf_page_count") != bq["source_pdf_page_count"]:
+            failures.append(f"{name}: source_pdf_page_count changed or unavailable")
+        for key in ("uncovered_source_page_numbers", "pages_without_content_evidence",
+                    "span_only_page_numbers"):
+            if key not in bq:
+                continue
+            if not isinstance(cq.get(key), list):
+                failures.append(f"{name}: {key} unavailable")
+                continue
+            lost = set(cq[key]) - set(bq[key])
+            if lost:
+                failures.append(f"{name}: {key} increased on {len(lost)} page(s)")
+
     # Absolute deltas.
     for key, budget_attr in (
         ("very_short_ratio", "max_very_short_delta"),

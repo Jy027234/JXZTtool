@@ -425,6 +425,25 @@ class RegressionBaselineTests(unittest.TestCase):
         self.assertTrue(any("rendered_ready_ratio" in failure for failure in failures))
         self.assertTrue(any("table_blocks_with_cells" in failure for failure in failures))
 
+    def test_physical_coverage_cannot_be_hidden_by_stable_home_page_counts(self):
+        args = regression_baseline._build_parser().parse_args(["check", "--baseline", "base.json"])
+        q = dict(very_short_ratio=0.0, page_count=2, numeric_heavy_total=0,
+                 suspected_header_footer_total=0, source_pdf_page_count=3,
+                 uncovered_source_page_numbers=[], pages_without_content_evidence=[2],
+                 span_only_page_numbers=[])
+        base = {"quality": q, "block_counts": {"total": 8}}
+        for key, value in (("uncovered_source_page_numbers", [3]),
+                           ("span_only_page_numbers", [2]),
+                           ("pages_without_content_evidence", [3]),
+                           ("source_pdf_page_count", None),
+                           ("page_count", 3)):
+            with self.subTest(key=key):
+                result = regression_baseline._check_drift(
+                    name="synthetic", baseline=base, args=args,
+                    candidate={**base, "quality": {**q, key: value}},
+                )
+                self.assertTrue(any(key in failure for failure in result), result)
+
     def test_check_drift_flags_layout_metric_regression(self) -> None:
         args = argparse.Namespace(
             max_very_short_delta=0.01,
