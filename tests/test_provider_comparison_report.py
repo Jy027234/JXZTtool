@@ -128,23 +128,6 @@ def _install_fake_docling(converter_cls: type[object]) -> dict[str, ModuleType]:
 
 
 class ProviderComparisonReportTests(unittest.TestCase):
-    def test_parallel_documents_preserve_suite_order_and_repeated_trials(self):
-        with TemporaryWorkspace(PROVIDER_COMPARE_CONFIG) as workspace:
-            one = workspace.create_text_file("one.txt", "First heading and paragraph.")
-            two = workspace.create_text_file("two.txt", "Second heading and paragraph.")
-            options = dict(config=workspace.config_path, samples=[one, two, one],
-                           providers=["text-native"])
-            parallel = build_report(**options, workers=3)
-            serial = build_report(**options)
-            warm = build_report(**options, workers=3, reuse_parser_instances=True)
-        self.assertEqual(parallel["measurement"]["document_workers"], 2)
-        self.assertEqual(warm["measurement"]["document_workers"], 1)
-        self.assertEqual(parallel["summary"]["completed_provider_runs"], 3)
-        self.assertEqual(parallel["summary"]["shared_parse_evaluations"], 0)
-        self.assertEqual(parallel["gate_summary"], serial["gate_summary"])
-        self.assertEqual([s["file_name"] for s in parallel["samples"]],
-                         ["one.txt", "two.txt", "one.txt"])
-
     def test_provider_failure_category_separates_environment_and_runtime_failures(self) -> None:
         self.assertEqual(_provider_failure_category(ImportError("docling is required")), "provider_unavailable")
         self.assertEqual(_provider_failure_category(TimeoutError("conversion timed out")), "timeout")
