@@ -105,7 +105,7 @@ def draw(n):
 
 def build(count):
     path = Path("tmp/scan-benchmark") / f"synthetic-{count}.pdf"
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         raise FileExistsError(path)
     with pdf.open() as d:
