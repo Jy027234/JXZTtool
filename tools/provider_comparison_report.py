@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from multiprocessing import get_context
 from copy import deepcopy
 import hashlib
 import json
@@ -86,6 +89,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"Portable fixture root for fixture_relative_path entries (defaults to env {FIXTURE_ROOT_ENV})",
     )
     parser.add_argument("--provider", action="append", help="Provider/parser id; can be repeated")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 3), default=1,
+                        help="Compare independent documents in separate processes")
     parser.add_argument("--profile", default="default")
     parser.add_argument("--page-start", type=int, help="Optional 1-based PDF page start for all direct --sample inputs")
     parser.add_argument("--page-end", type=int, help="Optional 1-based PDF page end for all direct --sample inputs")
@@ -1963,6 +1968,79 @@ def _provider_reading_order_axis(provider: Mapping[str, Any]) -> Mapping[str, An
     return reading_order if isinstance(reading_order, Mapping) else {}
 
 
+def _evaluate_samples(
+    batch: list[tuple[int, SampleSpec]], *, config: str | Path, profile: str,
+    providers: Sequence[str] | None, default_page_range: tuple[int, int] | None,
+    temp_dir: Path, total: int, shared_paths: set[Path], progress: bool,
+    track_python_memory: bool, include_table_evidence: bool, reuse_parser_instances: bool,
+    settings: Any = None,
+) -> list[dict[str, Any]]:
+    if settings is None:
+        settings = load_settings(config)
+    parser_settings = _parser_settings_by_name(settings)
+    parser_cache: dict[str, Any] | None = {} if reuse_parser_instances else None
+    profile_parses: dict[tuple[str, str, bytes], _ProfileParse] = {}
+    sample_reports: list[dict[str, Any]] = []
+    for index, sample in batch:
+        if progress:
+            print(
+                "[provider-comparison-report] sample {index}/{total}: {name} source={source}".format(
+                    index=index,
+                    total=total,
+                    name=sample.name or sample.path.name,
+                    source=sample.source,
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+        started = time.perf_counter()
+        sample_report = _sample_report(
+            settings=settings,
+            parser_settings=parser_settings,
+            path=sample.path,
+            sample_index=index,
+            sample_name=sample.name,
+            sample_source=sample.source,
+            profile=sample.profile or profile,
+            providers=sample.providers or providers,
+            page_range=_page_range(
+                page_start=(
+                    sample.page_start if sample.page_start is not None else (
+                        default_page_range[0] if default_page_range else None
+                    )
+                ),
+                page_end=(
+                    sample.page_end if sample.page_end is not None else (
+                        default_page_range[1] if default_page_range else None
+                    )
+                ),
+            ),
+            temp_dir=temp_dir,
+            track_python_memory=track_python_memory,
+            include_table_evidence=include_table_evidence,
+            parser_cache=parser_cache,
+            profile_parses=(
+                profile_parses if sample.path in shared_paths
+                and sample.page_start is None and sample.page_end is None else None
+            ),
+        )
+        sample_reports.append(sample_report)
+        if progress:
+            provider_reports = sample_report.get("providers") if isinstance(sample_report.get("providers"), list) else []
+            print(
+                "[provider-comparison-report] sample {index}/{total} done: {name} providers={providers} elapsed_s={elapsed}".format(
+                    index=index,
+                    total=total,
+                    name=sample_report.get("sample_name") or sample_report.get("file_name") or sample.path.name,
+                    providers=len(provider_reports),
+                    elapsed=f"{time.perf_counter() - started:.2f}",
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+    return sample_reports
+
+
 def build_report(
     *,
     config: str | Path,
@@ -1973,13 +2051,13 @@ def build_report(
     profile: str = "default",
     page_start: int | None = None,
     page_end: int | None = None,
+    workers: int = 1,
     progress: bool = False,
     track_python_memory: bool = False,
     reuse_parser_instances: bool = False,
     include_table_evidence: bool = False,
 ) -> dict[str, Any]:
     settings = load_settings(config)
-    parser_settings = _parser_settings_by_name(settings)
     resolved_fixture_root = _fixture_root_path(fixture_root)
     default_page_range = _page_range(page_start=page_start, page_end=page_end)
     sample_specs: list[SampleSpec] = []
@@ -2014,12 +2092,10 @@ def build_report(
         ignore_cleanup_errors=True,
     ) as temp_root:
         temp_dir = Path(temp_root)
-        parser_cache: dict[str, Any] | None = {} if reuse_parser_instances else None
         # The suite loader passes only source, profile, provider selection and
         # page range from a baseline. Distinct baselines can reference the
         # same full PDF without overriding its profile. Keep repeated trials,
         # page parts and warm/memory benchmarks independent.
-        profile_parses: dict[tuple[str, str, bytes], _ProfileParse] = {}
         shared_paths: set[Path] = set()
         if suite and not (reuse_parser_instances or track_python_memory or default_page_range):
             trials_by_path: dict[Path, list[tuple[str, str]]] = {}
@@ -2030,64 +2106,37 @@ def build_report(
                 path for path, trials in trials_by_path.items()
                 if len(trials) > 1 and len(trials) == len(set(trials))
             }
-        sample_reports: list[dict[str, Any]] = []
-        for index, sample in enumerate(sample_specs, start=1):
-            if progress:
-                print(
-                    "[provider-comparison-report] sample {index}/{total}: {name} source={source}".format(
-                        index=index,
-                        total=len(sample_specs),
-                        name=sample.name or sample.path.name,
-                        source=sample.source,
-                    ),
-                    file=sys.stderr,
-                    flush=True,
-                )
-            started = time.perf_counter()
-            sample_report = _sample_report(
-                settings=settings,
-                parser_settings=parser_settings,
-                path=sample.path,
-                sample_index=index,
-                sample_name=sample.name,
-                sample_source=sample.source,
-                profile=sample.profile or profile,
-                providers=sample.providers or providers,
-                page_range=_page_range(
-                    page_start=(
-                        sample.page_start if sample.page_start is not None else (
-                            default_page_range[0] if default_page_range else None
-                        )
-                    ),
-                    page_end=(
-                        sample.page_end if sample.page_end is not None else (
-                            default_page_range[1] if default_page_range else None
-                        )
-                    ),
-                ),
-                temp_dir=temp_dir,
-                track_python_memory=track_python_memory,
-                include_table_evidence=include_table_evidence,
-                parser_cache=parser_cache,
-                profile_parses=(
-                    profile_parses if sample.path in shared_paths
-                    and sample.page_start is None and sample.page_end is None else None
-                ),
-            )
-            sample_reports.append(sample_report)
-            if progress:
-                provider_reports = sample_report.get("providers") if isinstance(sample_report.get("providers"), list) else []
-                print(
-                    "[provider-comparison-report] sample {index}/{total} done: {name} providers={providers} elapsed_s={elapsed}".format(
-                        index=index,
-                        total=len(sample_specs),
-                        name=sample_report.get("sample_name") or sample_report.get("file_name") or sample.path.name,
-                        providers=len(provider_reports),
-                        elapsed=f"{time.perf_counter() - started:.2f}",
-                    ),
-                    file=sys.stderr,
-                    flush=True,
-                )
+        # Keep all trials for a path together. Parser instances, file handles
+        # and profile caches stay in the worker that owns the source.
+        groups: dict[Path, list[tuple[int, SampleSpec]]] = {}
+        indexed = list(enumerate(sample_specs, start=1))
+        for index, sample in indexed:
+            groups.setdefault(sample.path, []).append((index, sample))
+        if workers not in (1, 2, 3):
+            raise ValueError("workers must be 1, 2 or 3")
+        effective_workers = min(workers, len(groups))
+        if reuse_parser_instances or track_python_memory:
+            effective_workers = 1
+        evaluate = partial(
+            _evaluate_samples, config=config, profile=profile, providers=providers,
+            default_page_range=default_page_range, temp_dir=temp_dir,
+            total=len(sample_specs), shared_paths=shared_paths, progress=progress,
+            track_python_memory=track_python_memory, include_table_evidence=include_table_evidence,
+            reuse_parser_instances=reuse_parser_instances,
+        )
+        if effective_workers == 1:
+            sample_reports = evaluate(indexed, settings=settings)
+        else:
+            # PyMuPDF is not thread safe. Spawn avoids inheriting native handles.
+            with ProcessPoolExecutor(max_workers=effective_workers, mp_context=get_context("spawn")) as pool:
+                batches = list(groups.values())
+                results = pool.map(evaluate, batches)
+                by_index = {
+                    index: result
+                    for batch, reports in zip(batches, results, strict=True)
+                    for (index, _), result in zip(batch, reports, strict=True)
+                }
+                sample_reports = [by_index[i] for i, _ in indexed]
     provider_runs = [
         provider
         for sample in sample_reports
@@ -2141,6 +2190,7 @@ def build_report(
         "profile": profile,
         "measurement": {
             "elapsed_scope": "parser.parse_only",
+            "document_workers": effective_workers,
             "track_python_memory": bool(track_python_memory),
             "parser_lifecycle": (
                 "provider_instance_reused" if reuse_parser_instances else "new_per_run"
@@ -2354,6 +2404,7 @@ def main(argv: list[str] | None = None) -> int:
         profile=args.profile,
         page_start=args.page_start,
         page_end=args.page_end,
+        workers=args.workers,
         progress=args.progress,
         track_python_memory=bool(args.track_python_memory),
         reuse_parser_instances=bool(args.reuse_parser_instances),

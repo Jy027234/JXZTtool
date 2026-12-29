@@ -1,0 +1,1207 @@
+{
+  "schema_version": 2,
+  "baseline_revision": "rc2-scan",
+  "source_commit": "6a5588924a09b7108da50756074aec41fdf7990c",
+  "source_tree_state": "clean",
+  "source_evidence": null,
+  "config": "parsecore.toml",
+  "generated_at": "2026-12-29T16:36:14+0800",
+  "post_process_overrides": {
+    "strip_headers_footers": "default"
+  },
+  "request_option_overrides": {
+    "source": "regression-baseline"
+  },
+  "fixture_root_env": "PARSECORE_REGRESSION_FIXTURE_ROOT",
+  "fixtures": [
+    {
+      "fixture": "synthetic-1235.pdf",
+      "fixture_name": "synthetic-1235.pdf",
+      "fixture_relative_path": "synthetic-1235.pdf",
+      "fixture_sha256": "6ff9e93314075d9644caed10bd9d80f0f2489a1ab7a824894d840517a7fdb5b2",
+      "fixture_size_bytes": 28502038,
+      "elapsed_s": 517.142,
+      "request_options": {
+        "source": "regression-baseline"
+      },
+      "block_counts": {
+        "total": 7776,
+        "paragraph": 7651,
+        "table": 124,
+        "chunks": 7776
+      },
+      "quality": {
+        "total_blocks": 7776,
+        "page_count": 1235,
+        "source_pdf_page_count": 1235,
+        "block_home_page_count": 1235,
+        "span_covered_page_count": 1235,
+        "cross_page_block_count": 0,
+        "cross_page_coverage_page_count": 0,
+        "span_only_page_count": 0,
+        "content_evidence_page_count": 1235,
+        "source_evidence_page_count": 1235,
+        "figure_page_count": 0,
+        "span_only_page_numbers": [],
+        "pages_without_content_evidence": [],
+        "uncovered_source_page_numbers": [],
+        "median_block_length": 30.0,
+        "very_short_ratio": 0.0,
+        "suspected_header_footer_total": 0,
+        "numeric_heavy_total": 0,
+        "long_block_total": 0,
+        "noisy_pages": [
+          {
+            "page_number": 1,
+            "block_count": 5,
+            "median_length": 21.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 97
+          },
+          {
+            "page_number": 2,
+            "block_count": 3,
+            "median_length": 21.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 134
+          },
+          {
+            "page_number": 3,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 4,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 5,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 6,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 7,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 8,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 9,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          },
+          {
+            "page_number": 10,
+            "block_count": 7,
+            "median_length": 30.0,
+            "very_short_ratio": 0.0,
+            "suspected_header_footer": 0,
+            "numeric_heavy": 0,
+            "max_length": 85
+          }
+        ]
+      },
+      "layout_signals": {
+        "pages_with_layout_metadata": 1235,
+        "multi_column_pages": 124,
+        "header_footer_stripped_pages": 0,
+        "header_footer_stripped_blocks": 0,
+        "ocr_attempted_pages": 1235,
+        "ocr_attempted_blocks": 7775,
+        "ocr_fallback_pages": 1235,
+        "ocr_fallback_blocks": 7775,
+        "ocr_failed_pages": 0,
+        "ocr_failed_blocks": 0,
+        "layout_elapsed_s": 1.36314,
+        "ocr_engine_init_elapsed_s": 1.1435380000000002,
+        "ocr_render_elapsed_s": 31.605634,
+        "ocr_input_prepare_elapsed_s": 0.71367,
+        "ocr_engine_exec_elapsed_s": 388.289197,
+        "ocr_call_elapsed_s": 376.743654,
+        "ocr_provider_elapsed_s": 340.607898,
+        "ocr_provider_det_elapsed_s": 111.76869,
+        "ocr_provider_cls_elapsed_s": 24.177674,
+        "ocr_provider_rec_elapsed_s": 204.66154,
+        "ocr_provider_crop_count": 15326,
+        "ocr_provider_cls_rotate_positive_count": 25,
+        "ocr_provider_cls_rotate_high_count": 6,
+        "ocr_postprocess_elapsed_s": 0.178023,
+        "ocr_total_elapsed_s": 422.22657,
+        "max_ocr_page_elapsed_s": 1.749657,
+        "ocr_hot_pages": [
+          {
+            "page_number": 1,
+            "ocr_total_elapsed_s": 1.749657,
+            "ocr_engine_exec_elapsed_s": 0.487585,
+            "ocr_provider_cls_elapsed_s": 0.028683,
+            "ocr_provider_crop_count": 18,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 369,
+            "ocr_total_elapsed_s": 0.647686,
+            "ocr_engine_exec_elapsed_s": 0.630322,
+            "ocr_provider_cls_elapsed_s": 0.034021,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 105,
+            "ocr_total_elapsed_s": 0.645078,
+            "ocr_engine_exec_elapsed_s": 0.62112,
+            "ocr_provider_cls_elapsed_s": 0.043675,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 106,
+            "ocr_total_elapsed_s": 0.644528,
+            "ocr_engine_exec_elapsed_s": 0.617762,
+            "ocr_provider_cls_elapsed_s": 0.032628,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 1022,
+            "ocr_total_elapsed_s": 0.610989,
+            "ocr_engine_exec_elapsed_s": 0.554936,
+            "ocr_provider_cls_elapsed_s": 0.073761,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 1063,
+            "ocr_total_elapsed_s": 0.608252,
+            "ocr_engine_exec_elapsed_s": 0.58293,
+            "ocr_provider_cls_elapsed_s": 0.084308,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 253,
+            "ocr_total_elapsed_s": 0.601452,
+            "ocr_engine_exec_elapsed_s": 0.587347,
+            "ocr_provider_cls_elapsed_s": 0.045577,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 2,
+            "ocr_total_elapsed_s": 0.591254,
+            "ocr_engine_exec_elapsed_s": 0.552217,
+            "ocr_provider_cls_elapsed_s": 0.046438,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 602,
+            "ocr_total_elapsed_s": 0.584877,
+            "ocr_engine_exec_elapsed_s": 0.53403,
+            "ocr_provider_cls_elapsed_s": 0.022342,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 843,
+            "ocr_total_elapsed_s": 0.584338,
+            "ocr_engine_exec_elapsed_s": 0.561101,
+            "ocr_provider_cls_elapsed_s": 0.049436,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          }
+        ],
+        "ocr_sparse_cls_pages": [
+          {
+            "page_number": 1,
+            "ocr_total_elapsed_s": 1.749657,
+            "ocr_engine_exec_elapsed_s": 0.487585,
+            "ocr_provider_cls_elapsed_s": 0.028683,
+            "ocr_provider_crop_count": 18,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 369,
+            "ocr_total_elapsed_s": 0.647686,
+            "ocr_engine_exec_elapsed_s": 0.630322,
+            "ocr_provider_cls_elapsed_s": 0.034021,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 105,
+            "ocr_total_elapsed_s": 0.645078,
+            "ocr_engine_exec_elapsed_s": 0.62112,
+            "ocr_provider_cls_elapsed_s": 0.043675,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 106,
+            "ocr_total_elapsed_s": 0.644528,
+            "ocr_engine_exec_elapsed_s": 0.617762,
+            "ocr_provider_cls_elapsed_s": 0.032628,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 1022,
+            "ocr_total_elapsed_s": 0.610989,
+            "ocr_engine_exec_elapsed_s": 0.554936,
+            "ocr_provider_cls_elapsed_s": 0.073761,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 1063,
+            "ocr_total_elapsed_s": 0.608252,
+            "ocr_engine_exec_elapsed_s": 0.58293,
+            "ocr_provider_cls_elapsed_s": 0.084308,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 253,
+            "ocr_total_elapsed_s": 0.601452,
+            "ocr_engine_exec_elapsed_s": 0.587347,
+            "ocr_provider_cls_elapsed_s": 0.045577,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 2,
+            "ocr_total_elapsed_s": 0.591254,
+            "ocr_engine_exec_elapsed_s": 0.552217,
+            "ocr_provider_cls_elapsed_s": 0.046438,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 602,
+            "ocr_total_elapsed_s": 0.584877,
+            "ocr_engine_exec_elapsed_s": 0.53403,
+            "ocr_provider_cls_elapsed_s": 0.022342,
+            "ocr_provider_crop_count": 26,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          },
+          {
+            "page_number": 843,
+            "ocr_total_elapsed_s": 0.584338,
+            "ocr_engine_exec_elapsed_s": 0.561101,
+            "ocr_provider_cls_elapsed_s": 0.049436,
+            "ocr_provider_crop_count": 10,
+            "ocr_provider_cls_rotate_positive_count": 0,
+            "ocr_provider_cls_rotate_high_count": 0,
+            "cls_rotate_positive_ratio": 0.0,
+            "cls_rotate_high_ratio": 0.0
+          }
+        ]
+      },
+      "layout_quality": {
+        "enabled": true,
+        "multi_column_pages": 124,
+        "applied_pages": 124,
+        "applied_blocks": 496,
+        "applied_page_ratio": 1.0,
+        "strategy_counts": {
+          "ocr-column-reflow": 496
+        }
+      },
+      "embedding_quality": {
+        "total_chunks": 7776,
+        "embedded_chunks": 0,
+        "embedded_chunk_ratio": 0.0,
+        "mean_embedding_dim_norm": 0.0
+      },
+      "table_quality": {
+        "enabled": false,
+        "output_format": "markdown",
+        "table_block_count": 124,
+        "table_blocks_with_cells": 124,
+        "table_chunk_count": 124,
+        "rendered_ready_chunks": 124,
+        "rendered_ready_ratio": 1.0,
+        "markdown_ready_chunks": 124,
+        "tsv_ready_chunks": 0,
+        "total_rows": 992,
+        "total_cols": 372,
+        "mean_rows_per_table": 8.0,
+        "mean_cols_per_table": 3.0
+      },
+      "structure_quality": {
+        "chapter_coverage_rate": 0.0,
+        "counts": {
+          "audit_artifact_items": 0,
+          "body_like_headings": 0,
+          "heading_items": 0,
+          "noise_items": 0,
+          "quality_denominator_items": 7776,
+          "toc_items": 0,
+          "total_items": 7776
+        },
+        "directory_recognition_rate": 0.0,
+        "evidence_binding_strength": 0.0,
+        "heading_body_binding_rate": 0.0,
+        "noise_ratio": 0.0,
+        "structure_usability_score": 0.2,
+        "toc_recognition_rate": 0.0
+      },
+      "manual_anatomy": {
+        "body_sections": [],
+        "chapter_tree": [],
+        "manual_parts": {
+          "body_sections": 0,
+          "front_matter_items": 0,
+          "suspected_noise": 0,
+          "tables_and_appendices": 124
+        },
+        "non_business_items": [],
+        "suspected_noise": [],
+        "tables_and_appendices": [
+          {
+            "item_id": "itm-7",
+            "page_number": 2,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t39\tReview\nSeal\t52\tReview\nFilter\t65\tReview\nValve\t78\tReview\nFrame\t91\tReview\nPanel\t104\tReview\nSensor\t117\tReview"
+          },
+          {
+            "item_id": "itm-70",
+            "page_number": 12,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t169\tReview\nSeal\t182\tReview\nFilter\t195\tReview\nValve\t208\tReview\nFrame\t221\tReview\nPanel\t234\tReview\nSensor\t247\tReview"
+          },
+          {
+            "item_id": "itm-133",
+            "page_number": 22,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t299\tReview\nSeal\t312\tReview\nFilter\t325\tReview\nValve\t338\tReview\nFrame\t351\tReview\nPanel\t364\tReview\nSensor\t377\tReview"
+          },
+          {
+            "item_id": "itm-196",
+            "page_number": 32,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t429\tReview\nSeal\t442\tReview\nFilter\t455\tReview\nValve\t468\tReview\nFrame\t481\tReview\nPanel\t494\tReview\nSensor\t507\tReview"
+          },
+          {
+            "item_id": "itm-259",
+            "page_number": 42,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t559\tReview\nSeal\t572\tReview\nFilter\t585\tReview\nValve\t598\tReview\nFrame\t611\tReview\nPanel\t624\tReview\nSensor\t637\tReview"
+          },
+          {
+            "item_id": "itm-322",
+            "page_number": 52,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t689\tReview\nSeal\t702\tReview\nFilter\t715\tReview\nValve\t728\tReview\nFrame\t741\tReview\nPanel\t754\tReview\nSensor\t767\tReview"
+          },
+          {
+            "item_id": "itm-385",
+            "page_number": 62,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t819\tReview\nSeal\t832\tReview\nFilter\t845\tReview\nValve\t858\tReview\nFrame\t871\tReview\nPanel\t884\tReview\nSensor\t897\tReview"
+          },
+          {
+            "item_id": "itm-448",
+            "page_number": 72,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t949\tReview\nSeal\t962\tReview\nFilter\t975\tReview\nValve\t988\tReview\nFrame\t4\tReview\nPanel\t17\tReview\nSensor\t30\tReview"
+          },
+          {
+            "item_id": "itm-511",
+            "page_number": 82,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t82\tReview\nSeal\t95\tReview\nFilter\t108\tReview\nValve\t121\tReview\nFrame\t134\tReview\nPanel\t147\tReview\nSensor\t160\tReview"
+          },
+          {
+            "item_id": "itm-574",
+            "page_number": 92,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t212\tReview\nSeal\t225\tReview\nFilter\t238\tReview\nValve\t251\tReview\nFrame\t264\tReview\nPanel\t277\tReview\nSensor\t290\tReview"
+          },
+          {
+            "item_id": "itm-637",
+            "page_number": 102,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t342\tReview\nSeal\t355\tReview\nFilter\t368\tReview\nValve\t381\tReview\nFrame\t394\tReview\nPanel\t407\tReview\nSensor\t420\tReview"
+          },
+          {
+            "item_id": "itm-700",
+            "page_number": 112,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t472\tReview\nSeal\t485\tReview\nFilter\t498\tReview\nValve\t511\tReview\nFrame\t524\tReview\nPanel\t537\tReview\nSensor\t550\tReview"
+          },
+          {
+            "item_id": "itm-763",
+            "page_number": 122,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t602\tReview\nSeal\t615\tReview\nFilter\t628\tReview\nValve\t641\tReview\nFrame\t654\tReview\nPanel\t667\tReview\nSensor\t680\tReview"
+          },
+          {
+            "item_id": "itm-826",
+            "page_number": 132,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t732\tReview\nSeal\t745\tReview\nFilter\t758\tReview\nValve\t771\tReview\nFrame\t784\tReview\nPanel\t797\tReview\nSensor\t810\tReview"
+          },
+          {
+            "item_id": "itm-889",
+            "page_number": 142,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t862\tReview\nSeal\t875\tReview\nFilter\t888\tReview\nValve\t901\tReview\nFrame\t914\tReview\nPanel\t927\tReview\nSensor\t940\tReview"
+          },
+          {
+            "item_id": "itm-952",
+            "page_number": 152,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t992\tReview\nSeal\t8\tReview\nFilter\t21\tReview\nValve\t34\tReview\nFrame\t47\tReview\nPanel\t60\tReview\nSensor\t73\tReview"
+          },
+          {
+            "item_id": "itm-1015",
+            "page_number": 162,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t125\tReview\nSeal\t138\tReview\nFilter\t151\tReview\nValve\t164\tReview\nFrame\t177\tReview\nPanel\t190\tReview\nSensor\t203\tReview"
+          },
+          {
+            "item_id": "itm-1078",
+            "page_number": 172,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t255\tReview\nSeal\t268\tReview\nFilter\t281\tReview\nValve\t294\tReview\nFrame\t307\tReview\nPanel\t320\tReview\nSensor\t333\tReview"
+          },
+          {
+            "item_id": "itm-1141",
+            "page_number": 182,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t385\tReview\nSeal\t398\tReview\nFilter\t411\tReview\nValve\t424\tReview\nFrame\t437\tReview\nPanel\t450\tReview\nSensor\t463\tReview"
+          },
+          {
+            "item_id": "itm-1204",
+            "page_number": 192,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t515\tReview\nSeal\t528\tReview\nFilter\t541\tReview\nValve\t554\tReview\nFrame\t567\tReview\nPanel\t580\tReview\nSensor\t593\tReview"
+          },
+          {
+            "item_id": "itm-1267",
+            "page_number": 202,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t645\tReview\nSeal\t658\tReview\nFilter\t671\tReview\nValve\t684\tReview\nFrame\t697\tReview\nPanel\t710\tReview\nSensor\t723\tReview"
+          },
+          {
+            "item_id": "itm-1330",
+            "page_number": 212,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t775\tReview\nSeal\t788\tReview\nFilter\t801\tReview\nValve\t814\tReview\nFrame\t827\tReview\nPanel\t840\tReview\nSensor\t853\tReview"
+          },
+          {
+            "item_id": "itm-1393",
+            "page_number": 222,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t905\tReview\nSeal\t918\tReview\nFilter\t931\tReview\nValve\t944\tReview\nFrame\t957\tReview\nPanel\t970\tReview\nSensor\t983\tReview"
+          },
+          {
+            "item_id": "itm-1456",
+            "page_number": 232,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t38\tReview\nSeal\t51\tReview\nFilter\t64\tReview\nValve\t77\tReview\nFrame\t90\tReview\nPanel\t103\tReview\nSensor\t116\tReview"
+          },
+          {
+            "item_id": "itm-1519",
+            "page_number": 242,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t168\tReview\nSeal\t181\tReview\nFilter\t194\tReview\nValve\t207\tReview\nFrame\t220\tReview\nPanel\t233\tReview\nSensor\t246\tReview"
+          },
+          {
+            "item_id": "itm-1582",
+            "page_number": 252,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t298\tReview\nSeal\t311\tReview\nFilter\t324\tReview\nValve\t337\tReview\nFrame\t350\tReview\nPanel\t363\tReview\nSensor\t376\tReview"
+          },
+          {
+            "item_id": "itm-1645",
+            "page_number": 262,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t428\tReview\nSeal\t441\tReview\nFilter\t454\tReview\nValve\t467\tReview\nFrame\t480\tReview\nPanel\t493\tReview\nSensor\t506\tReview"
+          },
+          {
+            "item_id": "itm-1708",
+            "page_number": 272,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t558\tReview\nSeal\t571\tReview\nFilter\t584\tReview\nValve\t597\tReview\nFrame\t610\tReview\nPanel\t623\tReview\nSensor\t636\tReview"
+          },
+          {
+            "item_id": "itm-1771",
+            "page_number": 282,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t688\tReview\nSeal\t701\tReview\nFilter\t714\tReview\nValve\t727\tReview\nFrame\t740\tReview\nPanel\t753\tReview\nSensor\t766\tReview"
+          },
+          {
+            "item_id": "itm-1834",
+            "page_number": 292,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t818\tReview\nSeal\t831\tReview\nFilter\t844\tReview\nValve\t857\tReview\nFrame\t870\tReview\nPanel\t883\tReview\nSensor\t896\tReview"
+          },
+          {
+            "item_id": "itm-1897",
+            "page_number": 302,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t948\tReview\nSeal\t961\tReview\nFilter\t974\tReview\nValve\t987\tReview\nFrame\t3\tReview\nPanel\t16\tReview\nSensor\t29\tReview"
+          },
+          {
+            "item_id": "itm-1960",
+            "page_number": 312,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t81\tReview\nSeal\t94\tReview\nFilter\t107\tReview\nValve\t120\tReview\nFrame\t133\tReview\nPanel\t146\tReview\nSensor\t159\tReview"
+          },
+          {
+            "item_id": "itm-2023",
+            "page_number": 322,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t211\tReview\nSeal\t224\tReview\nFilter\t237\tReview\nValve\t250\tReview\nFrame\t263\tReview\nPanel\t276\tReview\nSensor\t289\tReview"
+          },
+          {
+            "item_id": "itm-2086",
+            "page_number": 332,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t341\tReview\nSeal\t354\tReview\nFilter\t367\tReview\nValve\t380\tReview\nFrame\t393\tReview\nPanel\t406\tReview\nSensor\t419\tReview"
+          },
+          {
+            "item_id": "itm-2149",
+            "page_number": 342,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t471\tReview\nSeal\t484\tReview\nFilter\t497\tReview\nValve\t510\tReview\nFrame\t523\tReview\nPanel\t536\tReview\nSensor\t549\tReview"
+          },
+          {
+            "item_id": "itm-2212",
+            "page_number": 352,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t601\tReview\nSeal\t614\tReview\nFilter\t627\tReview\nValve\t640\tReview\nFrame\t653\tReview\nPanel\t666\tReview\nSensor\t679\tReview"
+          },
+          {
+            "item_id": "itm-2275",
+            "page_number": 362,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t731\tReview\nSeal\t744\tReview\nFilter\t757\tReview\nValve\t770\tReview\nFrame\t783\tReview\nPanel\t796\tReview\nSensor\t809\tReview"
+          },
+          {
+            "item_id": "itm-2338",
+            "page_number": 372,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t861\tReview\nSeal\t874\tReview\nFilter\t887\tReview\nValve\t900\tReview\nFrame\t913\tReview\nPanel\t926\tReview\nSensor\t939\tReview"
+          },
+          {
+            "item_id": "itm-2401",
+            "page_number": 382,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t991\tReview\nSeal\t7\tReview\nFilter\t20\tReview\nValve\t33\tReview\nFrame\t46\tReview\nPanel\t59\tReview\nSensor\t72\tReview"
+          },
+          {
+            "item_id": "itm-2464",
+            "page_number": 392,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t124\tReview\nSeal\t137\tReview\nFilter\t150\tReview\nValve\t163\tReview\nFrame\t176\tReview\nPanel\t189\tReview\nSensor\t202\tReview"
+          },
+          {
+            "item_id": "itm-2527",
+            "page_number": 402,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t254\tReview\nSeal\t267\tReview\nFilter\t280\tReview\nValve\t293\tReview\nFrame\t306\tReview\nPanel\t319\tReview\nSensor\t332\tReview"
+          },
+          {
+            "item_id": "itm-2590",
+            "page_number": 412,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t384\tReview\nSeal\t397\tReview\nFilter\t410\tReview\nValve\t423\tReview\nFrame\t436\tReview\nPanel\t449\tReview\nSensor\t462\tReview"
+          },
+          {
+            "item_id": "itm-2653",
+            "page_number": 422,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t514\tReview\nSeal\t527\tReview\nFilter\t540\tReview\nValve\t553\tReview\nFrame\t566\tReview\nPanel\t579\tReview\nSensor\t592\tReview"
+          },
+          {
+            "item_id": "itm-2716",
+            "page_number": 432,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t644\tReview\nSeal\t657\tReview\nFilter\t670\tReview\nValve\t683\tReview\nFrame\t696\tReview\nPanel\t709\tReview\nSensor\t722\tReview"
+          },
+          {
+            "item_id": "itm-2779",
+            "page_number": 442,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t774\tReview\nSeal\t787\tReview\nFilter\t800\tReview\nValve\t813\tReview\nFrame\t826\tReview\nPanel\t839\tReview\nSensor\t852\tReview"
+          },
+          {
+            "item_id": "itm-2842",
+            "page_number": 452,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t904\tReview\nSeal\t917\tReview\nFilter\t930\tReview\nValve\t943\tReview\nFrame\t956\tReview\nPanel\t969\tReview\nSensor\t982\tReview"
+          },
+          {
+            "item_id": "itm-2905",
+            "page_number": 462,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t37\tReview\nSeal\t50\tReview\nFilter\t63\tReview\nValve\t76\tReview\nFrame\t89\tReview\nPanel\t102\tReview\nSensor\t115\tReview"
+          },
+          {
+            "item_id": "itm-2968",
+            "page_number": 472,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t167\tReview\nSeal\t180\tReview\nFilter\t193\tReview\nValve\t206\tReview\nFrame\t219\tReview\nPanel\t232\tReview\nSensor\t245\tReview"
+          },
+          {
+            "item_id": "itm-3031",
+            "page_number": 482,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t297\tReview\nSeal\t310\tReview\nFilter\t323\tReview\nValve\t336\tReview\nFrame\t349\tReview\nPanel\t362\tReview\nSensor\t375\tReview"
+          },
+          {
+            "item_id": "itm-3094",
+            "page_number": 492,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t427\tReview\nSeal\t440\tReview\nFilter\t453\tReview\nValve\t466\tReview\nFrame\t479\tReview\nPanel\t492\tReview\nSensor\t505\tReview"
+          },
+          {
+            "item_id": "itm-3157",
+            "page_number": 502,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t557\tReview\nSeal\t570\tReview\nFilter\t583\tReview\nValve\t596\tReview\nFrame\t609\tReview\nPanel\t622\tReview\nSensor\t635\tReview"
+          },
+          {
+            "item_id": "itm-3220",
+            "page_number": 512,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t687\tReview\nSeal\t700\tReview\nFilter\t713\tReview\nValve\t726\tReview\nFrame\t739\tReview\nPanel\t752\tReview\nSensor\t765\tReview"
+          },
+          {
+            "item_id": "itm-3283",
+            "page_number": 522,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t817\tReview\nSeal\t830\tReview\nFilter\t843\tReview\nValve\t856\tReview\nFrame\t869\tReview\nPanel\t882\tReview\nSensor\t895\tReview"
+          },
+          {
+            "item_id": "itm-3346",
+            "page_number": 532,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t947\tReview\nSeal\t960\tReview\nFilter\t973\tReview\nValve\t986\tReview\nFrame\t2\tReview\nPanel\t15\tReview\nSensor\t28\tReview"
+          },
+          {
+            "item_id": "itm-3409",
+            "page_number": 542,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t80\tReview\nSeal\t93\tReview\nFilter\t106\tReview\nValve\t119\tReview\nFrame\t132\tReview\nPanel\t145\tReview\nSensor\t158\tReview"
+          },
+          {
+            "item_id": "itm-3472",
+            "page_number": 552,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t210\tReview\nSeal\t223\tReview\nFilter\t236\tReview\nValve\t249\tReview\nFrame\t262\tReview\nPanel\t275\tReview\nSensor\t288\tReview"
+          },
+          {
+            "item_id": "itm-3535",
+            "page_number": 562,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t340\tReview\nSeal\t353\tReview\nFilter\t366\tReview\nValve\t379\tReview\nFrame\t392\tReview\nPanel\t405\tReview\nSensor\t418\tReview"
+          },
+          {
+            "item_id": "itm-3598",
+            "page_number": 572,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t470\tReview\nSeal\t483\tReview\nFilter\t496\tReview\nValve\t509\tReview\nFrame\t522\tReview\nPanel\t535\tReview\nSensor\t548\tReview"
+          },
+          {
+            "item_id": "itm-3661",
+            "page_number": 582,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t600\tReview\nSeal\t613\tReview\nFilter\t626\tReview\nValve\t639\tReview\nFrame\t652\tReview\nPanel\t665\tReview\nSensor\t678\tReview"
+          },
+          {
+            "item_id": "itm-3724",
+            "page_number": 592,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t730\tReview\nSeal\t743\tReview\nFilter\t756\tReview\nValve\t769\tReview\nFrame\t782\tReview\nPanel\t795\tReview\nSensor\t808\tReview"
+          },
+          {
+            "item_id": "itm-3787",
+            "page_number": 602,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t860\tReview\nSeal\t873\tReview\nFilter\t886\tReview\nValve\t899\tReview\nFrame\t912\tReview\nPanel\t925\tReview\nSensor\t938\tReview"
+          },
+          {
+            "item_id": "itm-3850",
+            "page_number": 612,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t990\tReview\nSeal\t6\tReview\nFilter\t19\tReview\nValve\t32\tReview\nFrame\t45\tReview\nPanel\t58\tReview\nSensor\t71\tReview"
+          },
+          {
+            "item_id": "itm-3913",
+            "page_number": 622,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t123\tReview\nSeal\t136\tReview\nFilter\t149\tReview\nValve\t162\tReview\nFrame\t175\tReview\nPanel\t188\tReview\nSensor\t201\tReview"
+          },
+          {
+            "item_id": "itm-3976",
+            "page_number": 632,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t253\tReview\nSeal\t266\tReview\nFilter\t279\tReview\nValve\t292\tReview\nFrame\t305\tReview\nPanel\t318\tReview\nSensor\t331\tReview"
+          },
+          {
+            "item_id": "itm-4039",
+            "page_number": 642,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t383\tReview\nSeal\t396\tReview\nFilter\t409\tReview\nValve\t422\tReview\nFrame\t435\tReview\nPanel\t448\tReview\nSensor\t461\tReview"
+          },
+          {
+            "item_id": "itm-4102",
+            "page_number": 652,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t513\tReview\nSeal\t526\tReview\nFilter\t539\tReview\nValve\t552\tReview\nFrame\t565\tReview\nPanel\t578\tReview\nSensor\t591\tReview"
+          },
+          {
+            "item_id": "itm-4165",
+            "page_number": 662,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t643\tReview\nSeal\t656\tReview\nFilter\t669\tReview\nValve\t682\tReview\nFrame\t695\tReview\nPanel\t708\tReview\nSensor\t721\tReview"
+          },
+          {
+            "item_id": "itm-4228",
+            "page_number": 672,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t773\tReview\nSeal\t786\tReview\nFilter\t799\tReview\nValve\t812\tReview\nFrame\t825\tReview\nPanel\t838\tReview\nSensor\t851\tReview"
+          },
+          {
+            "item_id": "itm-4291",
+            "page_number": 682,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t903\tReview\nSeal\t916\tReview\nFilter\t929\tReview\nValve\t942\tReview\nFrame\t955\tReview\nPanel\t968\tReview\nSensor\t981\tReview"
+          },
+          {
+            "item_id": "itm-4354",
+            "page_number": 692,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t36\tReview\nSeal\t49\tReview\nFilter\t62\tReview\nValve\t75\tReview\nFrame\t88\tReview\nPanel\t101\tReview\nSensor\t114\tReview"
+          },
+          {
+            "item_id": "itm-4417",
+            "page_number": 702,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t166\tReview\nSeal\t179\tReview\nFilter\t192\tReview\nValve\t205\tReview\nFrame\t218\tReview\nPanel\t231\tReview\nSensor\t244\tReview"
+          },
+          {
+            "item_id": "itm-4480",
+            "page_number": 712,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t296\tReview\nSeal\t309\tReview\nFilter\t322\tReview\nValve\t335\tReview\nFrame\t348\tReview\nPanel\t361\tReview\nSensor\t374\tReview"
+          },
+          {
+            "item_id": "itm-4543",
+            "page_number": 722,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t426\tReview\nSeal\t439\tReview\nFilter\t452\tReview\nValve\t465\tReview\nFrame\t478\tReview\nPanel\t491\tReview\nSensor\t504\tReview"
+          },
+          {
+            "item_id": "itm-4606",
+            "page_number": 732,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t556\tReview\nSeal\t569\tReview\nFilter\t582\tReview\nValve\t595\tReview\nFrame\t608\tReview\nPanel\t621\tReview\nSensor\t634\tReview"
+          },
+          {
+            "item_id": "itm-4669",
+            "page_number": 742,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t686\tReview\nSeal\t699\tReview\nFilter\t712\tReview\nValve\t725\tReview\nFrame\t738\tReview\nPanel\t751\tReview\nSensor\t764\tReview"
+          },
+          {
+            "item_id": "itm-4732",
+            "page_number": 752,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t816\tReview\nSeal\t829\tReview\nFilter\t842\tReview\nValve\t855\tReview\nFrame\t868\tReview\nPanel\t881\tReview\nSensor\t894\tReview"
+          },
+          {
+            "item_id": "itm-4795",
+            "page_number": 762,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t946\tReview\nSeal\t959\tReview\nFilter\t972\tReview\nValve\t985\tReview\nFrame\t1\tReview\nPanel\t14\tReview\nSensor\t27\tReview"
+          },
+          {
+            "item_id": "itm-4858",
+            "page_number": 772,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t79\tReview\nSeal\t92\tReview\nFilter\t105\tReview\nValve\t118\tReview\nFrame\t131\tReview\nPanel\t144\tReview\nSensor\t157\tReview"
+          },
+          {
+            "item_id": "itm-4921",
+            "page_number": 782,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t209\tReview\nSeal\t222\tReview\nFilter\t235\tReview\nValve\t248\tReview\nFrame\t261\tReview\nPanel\t274\tReview\nSensor\t287\tReview"
+          },
+          {
+            "item_id": "itm-4984",
+            "page_number": 792,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t339\tReview\nSeal\t352\tReview\nFilter\t365\tReview\nValve\t378\tReview\nFrame\t391\tReview\nPanel\t404\tReview\nSensor\t417\tReview"
+          },
+          {
+            "item_id": "itm-5047",
+            "page_number": 802,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t469\tReview\nSeal\t482\tReview\nFilter\t495\tReview\nValve\t508\tReview\nFrame\t521\tReview\nPanel\t534\tReview\nSensor\t547\tReview"
+          },
+          {
+            "item_id": "itm-5110",
+            "page_number": 812,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t599\tReview\nSeal\t612\tReview\nFilter\t625\tReview\nValve\t638\tReview\nFrame\t651\tReview\nPanel\t664\tReview\nSensor\t677\tReview"
+          },
+          {
+            "item_id": "itm-5173",
+            "page_number": 822,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t729\tReview\nSeal\t742\tReview\nFilter\t755\tReview\nValve\t768\tReview\nFrame\t781\tReview\nPanel\t794\tReview\nSensor\t807\tReview"
+          },
+          {
+            "item_id": "itm-5236",
+            "page_number": 832,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t859\tReview\nSeal\t872\tReview\nFilter\t885\tReview\nValve\t898\tReview\nFrame\t911\tReview\nPanel\t924\tReview\nSensor\t937\tReview"
+          },
+          {
+            "item_id": "itm-5299",
+            "page_number": 842,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t989\tReview\nSeal\t5\tReview\nFilter\t18\tReview\nValve\t31\tReview\nFrame\t44\tReview\nPanel\t57\tReview\nSensor\t70\tReview"
+          },
+          {
+            "item_id": "itm-5362",
+            "page_number": 852,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t122\tReview\nSeal\t135\tReview\nFilter\t148\tReview\nValve\t161\tReview\nFrame\t174\tReview\nPanel\t187\tReview\nSensor\t200\tReview"
+          },
+          {
+            "item_id": "itm-5425",
+            "page_number": 862,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t252\tReview\nSeal\t265\tReview\nFilter\t278\tReview\nValve\t291\tReview\nFrame\t304\tReview\nPanel\t317\tReview\nSensor\t330\tReview"
+          },
+          {
+            "item_id": "itm-5488",
+            "page_number": 872,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t382\tReview\nSeal\t395\tReview\nFilter\t408\tReview\nValve\t421\tReview\nFrame\t434\tReview\nPanel\t447\tReview\nSensor\t460\tReview"
+          },
+          {
+            "item_id": "itm-5551",
+            "page_number": 882,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t512\tReview\nSeal\t525\tReview\nFilter\t538\tReview\nValve\t551\tReview\nFrame\t564\tReview\nPanel\t577\tReview\nSensor\t590\tReview"
+          },
+          {
+            "item_id": "itm-5614",
+            "page_number": 892,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t642\tReview\nSeal\t655\tReview\nFilter\t668\tReview\nValve\t681\tReview\nFrame\t694\tReview\nPanel\t707\tReview\nSensor\t720\tReview"
+          },
+          {
+            "item_id": "itm-5677",
+            "page_number": 902,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t772\tReview\nSeal\t785\tReview\nFilter\t798\tReview\nValve\t811\tReview\nFrame\t824\tReview\nPanel\t837\tReview\nSensor\t850\tReview"
+          },
+          {
+            "item_id": "itm-5740",
+            "page_number": 912,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t902\tReview\nSeal\t915\tReview\nFilter\t928\tReview\nValve\t941\tReview\nFrame\t954\tReview\nPanel\t967\tReview\nSensor\t980\tReview"
+          },
+          {
+            "item_id": "itm-5803",
+            "page_number": 922,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t35\tReview\nSeal\t48\tReview\nFilter\t61\tReview\nValve\t74\tReview\nFrame\t87\tReview\nPanel\t100\tReview\nSensor\t113\tReview"
+          },
+          {
+            "item_id": "itm-5866",
+            "page_number": 932,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t165\tReview\nSeal\t178\tReview\nFilter\t191\tReview\nValve\t204\tReview\nFrame\t217\tReview\nPanel\t230\tReview\nSensor\t243\tReview"
+          },
+          {
+            "item_id": "itm-5929",
+            "page_number": 942,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t295\tReview\nSeal\t308\tReview\nFilter\t321\tReview\nValve\t334\tReview\nFrame\t347\tReview\nPanel\t360\tReview\nSensor\t373\tReview"
+          },
+          {
+            "item_id": "itm-5992",
+            "page_number": 952,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t425\tReview\nSeal\t438\tReview\nFilter\t451\tReview\nValve\t464\tReview\nFrame\t477\tReview\nPanel\t490\tReview\nSensor\t503\tReview"
+          },
+          {
+            "item_id": "itm-6055",
+            "page_number": 962,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t555\tReview\nSeal\t568\tReview\nFilter\t581\tReview\nValve\t594\tReview\nFrame\t607\tReview\nPanel\t620\tReview\nSensor\t633\tReview"
+          },
+          {
+            "item_id": "itm-6118",
+            "page_number": 972,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t685\tReview\nSeal\t698\tReview\nFilter\t711\tReview\nValve\t724\tReview\nFrame\t737\tReview\nPanel\t750\tReview\nSensor\t763\tReview"
+          },
+          {
+            "item_id": "itm-6181",
+            "page_number": 982,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t815\tReview\nSeal\t828\tReview\nFilter\t841\tReview\nValve\t854\tReview\nFrame\t867\tReview\nPanel\t880\tReview\nSensor\t893\tReview"
+          },
+          {
+            "item_id": "itm-6244",
+            "page_number": 992,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t945\tReview\nSeal\t958\tReview\nFilter\t971\tReview\nValve\t984\tReview\nFrame\t0\tReview\nPanel\t13\tReview\nSensor\t26\tReview"
+          },
+          {
+            "item_id": "itm-6307",
+            "page_number": 1002,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t78\tReview\nSeal\t91\tReview\nFilter\t104\tReview\nValve\t117\tReview\nFrame\t130\tReview\nPanel\t143\tReview\nSensor\t156\tReview"
+          },
+          {
+            "item_id": "itm-6370",
+            "page_number": 1012,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t208\tReview\nSeal\t221\tReview\nFilter\t234\tReview\nValve\t247\tReview\nFrame\t260\tReview\nPanel\t273\tReview\nSensor\t286\tReview"
+          },
+          {
+            "item_id": "itm-6433",
+            "page_number": 1022,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t338\tReview\nSeal\t351\tReview\nFilter\t364\tReview\nValve\t377\tReview\nFrame\t390\tReview\nPanel\t403\tReview\nSensor\t416\tReview"
+          },
+          {
+            "item_id": "itm-6496",
+            "page_number": 1032,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t468\tReview\nSeal\t481\tReview\nFilter\t494\tReview\nValve\t507\tReview\nFrame\t520\tReview\nPanel\t533\tReview\nSensor\t546\tReview"
+          },
+          {
+            "item_id": "itm-6559",
+            "page_number": 1042,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t598\tReview\nSeal\t611\tReview\nFilter\t624\tReview\nValve\t637\tReview\nFrame\t650\tReview\nPanel\t663\tReview\nSensor\t676\tReview"
+          },
+          {
+            "item_id": "itm-6622",
+            "page_number": 1052,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t728\tReview\nSeal\t741\tReview\nFilter\t754\tReview\nValve\t767\tReview\nFrame\t780\tReview\nPanel\t793\tReview\nSensor\t806\tReview"
+          },
+          {
+            "item_id": "itm-6685",
+            "page_number": 1062,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t858\tReview\nSeal\t871\tReview\nFilter\t884\tReview\nValve\t897\tReview\nFrame\t910\tReview\nPanel\t923\tReview\nSensor\t936\tReview"
+          },
+          {
+            "item_id": "itm-6748",
+            "page_number": 1072,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t988\tReview\nSeal\t4\tReview\nFilter\t17\tReview\nValve\t30\tReview\nFrame\t43\tReview\nPanel\t56\tReview\nSensor\t69\tReview"
+          },
+          {
+            "item_id": "itm-6811",
+            "page_number": 1082,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t121\tReview\nSeal\t134\tReview\nFilter\t147\tReview\nValve\t160\tReview\nFrame\t173\tReview\nPanel\t186\tReview\nSensor\t199\tReview"
+          },
+          {
+            "item_id": "itm-6874",
+            "page_number": 1092,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t251\tReview\nSeal\t264\tReview\nFilter\t277\tReview\nValve\t290\tReview\nFrame\t303\tReview\nPanel\t316\tReview\nSensor\t329\tReview"
+          },
+          {
+            "item_id": "itm-6937",
+            "page_number": 1102,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t381\tReview\nSeal\t394\tReview\nFilter\t407\tReview\nValve\t420\tReview\nFrame\t433\tReview\nPanel\t446\tReview\nSensor\t459\tReview"
+          },
+          {
+            "item_id": "itm-7000",
+            "page_number": 1112,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t511\tReview\nSeal\t524\tReview\nFilter\t537\tReview\nValve\t550\tReview\nFrame\t563\tReview\nPanel\t576\tReview\nSensor\t589\tReview"
+          },
+          {
+            "item_id": "itm-7063",
+            "page_number": 1122,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t641\tReview\nSeal\t654\tReview\nFilter\t667\tReview\nValve\t680\tReview\nFrame\t693\tReview\nPanel\t706\tReview\nSensor\t719\tReview"
+          },
+          {
+            "item_id": "itm-7126",
+            "page_number": 1132,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t771\tReview\nSeal\t784\tReview\nFilter\t797\tReview\nValve\t810\tReview\nFrame\t823\tReview\nPanel\t836\tReview\nSensor\t849\tReview"
+          },
+          {
+            "item_id": "itm-7189",
+            "page_number": 1142,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t901\tReview\nSeal\t914\tReview\nFilter\t927\tReview\nValve\t940\tReview\nFrame\t953\tReview\nPanel\t966\tReview\nSensor\t979\tReview"
+          },
+          {
+            "item_id": "itm-7252",
+            "page_number": 1152,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t34\tReview\nSeal\t47\tReview\nFilter\t60\tReview\nValve\t73\tReview\nFrame\t86\tReview\nPanel\t99\tReview\nSensor\t112\tReview"
+          },
+          {
+            "item_id": "itm-7315",
+            "page_number": 1162,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t164\tReview\nSeal\t177\tReview\nFilter\t190\tReview\nValve\t203\tReview\nFrame\t216\tReview\nPanel\t229\tReview\nSensor\t242\tReview"
+          },
+          {
+            "item_id": "itm-7378",
+            "page_number": 1172,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t294\tReview\nSeal\t307\tReview\nFilter\t320\tReview\nValve\t333\tReview\nFrame\t346\tReview\nPanel\t359\tReview\nSensor\t372\tReview"
+          },
+          {
+            "item_id": "itm-7441",
+            "page_number": 1182,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t424\tReview\nSeal\t437\tReview\nFilter\t450\tReview\nValve\t463\tReview\nFrame\t476\tReview\nPanel\t489\tReview\nSensor\t502\tReview"
+          },
+          {
+            "item_id": "itm-7504",
+            "page_number": 1192,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t554\tReview\nSeal\t567\tReview\nFilter\t580\tReview\nValve\t593\tReview\nFrame\t606\tReview\nPanel\t619\tReview\nSensor\t632\tReview"
+          },
+          {
+            "item_id": "itm-7567",
+            "page_number": 1202,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t684\tReview\nSeal\t697\tReview\nFilter\t710\tReview\nValve\t723\tReview\nFrame\t736\tReview\nPanel\t749\tReview\nSensor\t762\tReview"
+          },
+          {
+            "item_id": "itm-7630",
+            "page_number": 1212,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t814\tReview\nSeal\t827\tReview\nFilter\t840\tReview\nValve\t853\tReview\nFrame\t866\tReview\nPanel\t879\tReview\nSensor\t892\tReview"
+          },
+          {
+            "item_id": "itm-7691",
+            "page_number": 1222,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t944\tReview\nSeal\t957\tReview\nFilter\t970\tReview\nValve\t983\tReview\nFrame\t996\tReview\nPanel\t12\tReview\nSensor\t25\tReview"
+          },
+          {
+            "item_id": "itm-7754",
+            "page_number": 1232,
+            "semantic_role": "table",
+            "text": "Station\tCount\tState\nRotor\t77\tReview\nSeal\t90\tReview\nFilter\t103\tReview\nValve\t116\tReview\nFrame\t129\tReview\nPanel\t142\tReview\nSensor\t155\tReview"
+          }
+        ]
+      }
+    }
+  ]
+}

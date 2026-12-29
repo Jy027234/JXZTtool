@@ -298,6 +298,10 @@ def _build_provider_comparison_args(
         profile,
         "--progress",
     ]
+    if not reuse_parser_instances and Path(suite).resolve() == (
+        ROOT / "var" / "regression" / "provider-suite.full.json"
+    ).resolve():
+        args.extend(["--workers", "3"])
     if fixture_root:
         args.extend(["--fixture-root", fixture_root])
     if reuse_parser_instances:

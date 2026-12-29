@@ -186,6 +186,14 @@ class SelfCheckTests(unittest.TestCase):
         self.assertNotIn("--require-verified-corpus", default_args)
         self.assertEqual(release_args[-1], "--require-verified-corpus")
 
+    def test_full_comparison_parallelizes_only_cold_documents(self) -> None:
+        suite = str(self_check.ROOT / "var/regression/provider-suite.full.json")
+        for warm in (True, False):
+            args = self_check._build_provider_comparison_args(
+                config="parsecore.toml", suite=suite, reuse_parser_instances=warm,
+            )
+            self.assertEqual("--workers" in args, not warm)
+
     def test_build_provider_comparison_args_passes_suite_fixture_root_and_profile(self) -> None:
         args = self_check._build_provider_comparison_args(
             config="parsecore.toml",
