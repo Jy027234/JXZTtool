@@ -44,6 +44,7 @@ from .ocr_cache import (
 )
 from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence
 from .pdf_page_evidence import extract_pdf_pages
+from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
 from .pdf_table_rows import (
     PdfIplRowExtractionError,
@@ -64,7 +65,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2026-10-symbolmap-numeric-garble-v3"
+_PDF_OCR_OUTPUT_VERSION = "2026-12-scan-layout-and-cid-v5"
 
 
 def _pdf_ocr_cache_identity(
@@ -1760,6 +1761,66 @@ class PdfTextParser(ParserAdapter):
         except Exception as exc:
             return None, _classify_ocr_error(exc), round(time.monotonic() - started, 6)
 
+    def _recover_pdf_table_cells(
+        self, page: Any, table: _PdfTable, boxes: list[Any], page_number: int, table_index: int,
+    ) -> None:
+        """Replace broken text only inside its own native cell, retaining empty slots."""
+        targets = []
+        for row, (values, bounds) in enumerate(zip(table.cells, boxes, strict=True)):
+            for col, (value, box) in enumerate(zip(values, bounds, strict=True)):
+                if not box or not _garbled_table_cell(value):
+                    continue
+                normalized, mappings = _normalize_pdf_symbol_text(page, value, bbox=box)
+                if mappings and not _garbled_table_cell(normalized):
+                    values[col] = normalized
+                    continue
+                targets.append((row, col, box))
+        if not targets:
+            return
+
+        engine, error, _ = self._ensure_pdf_ocr_engine()
+        image = None
+        if engine is not None:
+            try:
+                # Render once per damaged table, not once per cell.
+                image = page.crop(table.bbox).to_image(
+                    resolution=max(180, self._ocr_render_resolution)
+                ).original.convert("RGB")
+            except Exception:
+                error = "ocr_render_failed"
+        x0, top, x1, bottom = table.bbox
+        for row, col, box in targets:
+            records = []
+            reason = error
+            left, y0, right, y1 = box
+            if image is not None and x0 <= left < right <= x1 and top <= y0 < y1 <= bottom:
+                sx, sy = image.width / (x1 - x0), image.height / (bottom - top)
+                pixels = (round((left - x0) * sx), round((y0 - top) * sy),
+                          round((right - x0) * sx), round((y1 - top) * sy))
+                if pixels[2] > pixels[0] and pixels[3] > pixels[1]:
+                    timings = _OcrStageTimings()
+                    _, reason = _ocr_stage_lines_from_image(
+                        image.crop(pixels), page=page, engine=engine,
+                        confidence_threshold=self._ocr_confidence_threshold, column_count_hint=1,
+                        merge_line_gap_ratio=self._ocr_merge_line_gap_ratio, timings=timings,
+                        origin=(left, y0), source_width=right - left, source_height=y1 - y0,
+                    )
+                    records = timings.ocr_lines
+            text = " ".join(line["text"] for line in records)
+            if not text or _garbled_table_cell(text):
+                table.cells[row][col] = ""
+                table.unresolved_cells.append({
+                    "row_index": row, "col_index": col, "bbox": box,
+                    "reason": reason or ("garbled_ocr_text" if text else "empty_ocr_text"),
+                })
+                continue
+            table.cells[row][col] = text
+            for line in records:
+                table.ocr_lines.append(dict(
+                    line, page_number=page_number, row_index=row, col_index=col,
+                    line_id=f"p{page_number}:t{table_index}:r{row}c{col}:" + line["line_id"],
+                ))
+
     def _maybe_recover_page_with_ocr(
         self,
         page: Any,
@@ -1857,7 +1918,14 @@ class PdfTextParser(ParserAdapter):
         if engine is None:
             timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
             return None, reason, engine_error_reason or "provider_unavailable", timings
-        if regions or image_regions:
+        # Do not trust crops from a displaced text layer. Keep this local:
+        # a remote region provider must not receive a whole page unexpectedly.
+        displaced = None
+        if regions and reason == "cid_dense" and isinstance(engine, RapidOcrEngineAdapter):
+            started = time.monotonic()
+            displaced = _displaced_cid_layer(page, native_lines, self._ocr_render_resolution)
+            timings.render_elapsed_s += time.monotonic() - started
+        if displaced is None and (regions or image_regions):
             merged_lines, region_failure = _enhance_page_regions(
                 page=page,
                 engine=engine,
@@ -1898,6 +1966,7 @@ class PdfTextParser(ParserAdapter):
             confidence_threshold=self._ocr_confidence_threshold,
             column_count_hint=column_count_hint,
             merge_line_gap_ratio=self._ocr_merge_line_gap_ratio,
+            **({"rendered": displaced[0]} if displaced is not None else {}),
         )
         # Retain work already spent on empty regions before the full-page retry.
         timings.render_elapsed_s += extract_timings.render_elapsed_s
@@ -1922,9 +1991,26 @@ class PdfTextParser(ParserAdapter):
             if isinstance(line, Mapping)
         ]
         timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
+        if displaced is not None:
+            _, readable, damaged = displaced
+            # A page-wide result does not prove every visible line was read.
+            # Preserve native evidence and keep unmatched locations reviewable.
+            timings.verified_native_lines = readable
+            for box in damaged:
+                if not any(_ocr_center_in_box(row["bbox"], box) for row in timings.ocr_lines):
+                    timings.ocr_region_failures.append({"bbox": list(box), "reason": "unrecovered_text"})
+            if text and readable:
+                timings.ocr_lines = _merge_native_and_ocr_lines(
+                    native_lines=readable, ocr_lines=timings.ocr_lines, replaced=(),
+                )
+                text = _text_from_merged_lines(
+                    timings.ocr_lines, column_count_hint=column_count_hint,
+                    page_width=page_width, page_height=page_height,
+                )
         if not text:
             return None, reason, ocr_error_reason or "empty_ocr_text", timings
-        timings.ocr_region_failures.clear()
+        if displaced is None:
+            timings.ocr_region_failures.clear()
         return text, reason, None, timings
 
     def parse(self, request: ParseRequest) -> Sequence[Block]:
@@ -2139,6 +2225,13 @@ class PdfTextParser(ParserAdapter):
                 min_cols=self._dual_table_min_cols,
                 layout_reading_order_enabled=effective_layout_reading_order_enabled,
                 ocr_page_text_fn=ocr_page_text_fn,
+                ocr_table_fn=(
+                    self._recover_pdf_table_cells
+                    if effective_ocr_bad_pages_enabled and self._ocr_provider_settings.enabled
+                    and self._ocr_provider_settings.provider.lower() in {
+                        "rapidocr", "rapidocr-onnxruntime", "rapidocr_onnxruntime",
+                    } else None
+                ),
                 ocr_cache=effective_ocr_cache,
                 ocr_cache_fast_path=effective_ocr_cache_fast_path,
                 ocr_cache_identity=_pdf_ocr_cache_identity(
@@ -2243,7 +2336,14 @@ class PdfTextParser(ParserAdapter):
                 else {}
             )
             figure_anchors: dict[int, int] = {}
-            if figure_breaks:
+            scan_table = next(
+                (table for table in getattr(page_layout, "tables", ())
+                 if getattr(table, "scan_grid", False)), None
+            )
+            if scan_table:
+                # Keep the OCR above and below the table separate, including short labels.
+                paragraphs = [line.strip() for line in page_text.splitlines() if line.strip()]
+            elif figure_breaks:
                 # Keep the usual paragraph processing within each text region.
                 # Running it across the whole page could rejoin text across a figure.
                 paragraphs: list[str] = []
@@ -2292,6 +2392,15 @@ class PdfTextParser(ParserAdapter):
                 page_layout=page_layout,
                 figure_anchors=figure_anchors,
             )
+            if scan_table:
+                # The native proportional anchor does not account for a scan grid
+                # occupying most of the page. Use the actual before/after boxes.
+                sequence.remove(("table", 0))
+                anchor = next((i for i, (kind, j) in enumerate(sequence)
+                               if kind == "paragraph" and located_lines[j]
+                               and located_lines[j][0]["bbox"][1] >= scan_table.bbox[3]),
+                              len(sequence))
+                sequence.insert(anchor, ("table", 0))
             if not sequence:
                 # Keep an explicit, non-indexable page artifact for every
                 # page that has no usable text.  OCR failures use a dedicated
@@ -2360,6 +2469,16 @@ class PdfTextParser(ParserAdapter):
                         )
                     )
                     _attach_page_layout_metadata(blocks[-1].metadata, page_layout)
+                    if getattr(table, "ocr_lines", None):
+                        blocks[-1].metadata.update(
+                            source_kind="pdf_ocr_fallback" if table.scan_grid else "pdf_native_table",
+                            lines=table.ocr_lines, ocr_attempted=True, ocr_fallback_used=True,
+                        )
+                    if getattr(table, "unresolved_cells", None):
+                        blocks[-1].metadata.update(
+                            ocr_attempted=True, ocr_unresolved_cells=table.unresolved_cells,
+                            quality_flags=["unresolved_table_cells"],
+                        )
                     source_region = _pdf_source_region(
                         kind="pdf_table",
                         page_number=page_number,
@@ -2770,11 +2889,22 @@ def _merge_cross_page_paragraph_blocks(blocks: Sequence[Block]) -> list[Block]:
             ]
             if current_lines:
                 metadata["lines"] = previous_lines + current_lines
+            # Record offsets into the joined text before discarding page
+            # boundaries. A page span alone cannot establish text provenance.
+            joined = _join_cross_page_paragraph_text(previous.content, block.content)
+            right_start = len(joined) - len(block.content.lstrip())
+            left_end = min(right_start, len(previous.content.rstrip()))
+            segments = list(metadata.get("page_segments") or [
+                {"page": previous_start_page, "start": 0, "end": len(previous.content)}
+            ])
+            segments[-1] = {**segments[-1], "end": left_end}
+            segments.append({"page": current_page, "start": right_start, "end": len(joined)})
+            metadata["page_segments"] = segments
             merged[-1] = Block(
                 block_id=previous.block_id,
                 doc_id=previous.doc_id,
                 type=previous.type,
-                content=_join_cross_page_paragraph_text(previous.content, block.content),
+                content=joined,
                 metadata=metadata,
             )
             continue
@@ -5062,6 +5192,9 @@ class ImageOcrParser(ParserAdapter):
 class _PdfTable:
     bbox: tuple[float, float, float, float]
     cells: list[list[str]]
+    ocr_lines: list[dict[str, Any]] = _dc_field(default_factory=list)
+    scan_grid: bool = False
+    unresolved_cells: list[dict[str, Any]] = _dc_field(default_factory=list)
 
     @property
     def row_count(self) -> int:
@@ -5176,6 +5309,7 @@ class _OcrStageTimings:
     #: was nothing to enhance).  The caller uses this to keep a merged page's text
     #: out of the page OCR cache.
     regions_enhanced: int = 0
+    verified_native_lines: list[_PageTextLine] | None = None
     ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
 
 
@@ -5607,6 +5741,17 @@ def _page_has_rotated_text(chars: Sequence[Mapping[str, Any]]) -> bool:
     return False
 
 
+def _garbled_table_cell(text: str) -> bool:
+    if not text.strip():
+        return False
+    if "\ufffd" in text or any(unicodedata.category(c) == "Co" for c in text):
+        return True
+    # A single CID can be the entire value. Repeated numbers are valid in grids.
+    return detect_page_garble_reason(
+        text, min_cid_tokens=1, min_cid_char_ratio=0.0
+    ) in {"cid_dense", "control_char_dense", "pdf_name_dense", "low_printable_ratio"}
+
+
 def _pdf_table_cells(
     page: Any,
     table: Any,
@@ -5669,6 +5814,7 @@ def _extract_pdfplumber_layout(
         [Any, Sequence[tuple[float, float, float, float]], int, str | None],
         tuple[str | None, str | None, str | None, _OcrStageTimings],
     ] | None = None,
+    ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int], None] | None = None,
     ocr_cache: "PageOcrCache | None" = None,
     ocr_cache_fast_path: bool = True,
     ocr_cache_identity: tuple[str, str] | None = None,
@@ -5810,17 +5956,24 @@ def _extract_pdfplumber_layout(
                         )
                     except Exception:
                         cells = []
-                    cells = [
-                        [(cell or "") for cell in row]
-                        for row in cells
-                        if any((cell or "").strip() for cell in row)
-                    ]
+                    native_rows = getattr(table, "rows", ()) or ()
+                    # Structural row recovery can change the number of rows.
+                    # Never pair those reconstructed values with unrelated boxes.
+                    boxes = [getattr(row, "cells", ()) for row in native_rows]
+                    aligned = len(boxes) == len(cells) and all(
+                        len(row) == len(box) for row, box in zip(cells, boxes)
+                    )
+                    kept = [i for i, row in enumerate(cells) if any((c or "").strip() for c in row)]
+                    cells = [[c or "" for c in cells[i]] for i in kept]
                     if len(cells) < min_rows:
                         continue
                     if max((len(row) for row in cells), default=0) < min_cols:
                         continue
                     bbox = tuple(float(value) for value in table.bbox)
-                    tables.append(_PdfTable(bbox=bbox, cells=cells))  # type: ignore[arg-type]
+                    result = _PdfTable(bbox=bbox, cells=cells)  # type: ignore[arg-type]
+                    if aligned and ocr_table_fn is not None:
+                        ocr_table_fn(page, result, [boxes[i] for i in kept], index, len(tables) + 1)
+                    tables.append(result)
                     table_bboxes.append(bbox)  # type: ignore[arg-type]
             needs_words = (
                 word_page_numbers is None
@@ -5966,6 +6119,7 @@ def _extract_pdfplumber_layout(
                             ocr_cache is not None
                             and ocr_cache.enabled
                             and not regions_enhanced
+                            and getattr(ocr_timings, "verified_native_lines", None) is None
                         ):
                             ocr_cache.put(
                                 file_path=file_path,
@@ -5977,6 +6131,18 @@ def _extract_pdfplumber_layout(
                             )
                     elif ocr_attempt_reason is not None:
                         ocr_rejection_reason = ocr_error_reason or "quality_not_improved"
+                        readable = getattr(ocr_timings, "verified_native_lines", None)
+                        if readable is not None:
+                            # No OCR success: keep the rejection and recover only
+                            # the readable, visible part of the broken layer.
+                            native = _merge_native_and_ocr_lines(
+                                native_lines=readable, ocr_lines=(), replaced=(),
+                            )
+                            ocr_lines = _ocr_line_records_for_page(native, page_number=index, page=page)
+                            text_without_tables = _text_from_merged_lines(
+                                native, column_count_hint=column_count_hint,
+                                page_width=page.width, page_height=page.height,
+                            )
 
             final_text_token_count = _estimate_token_count(text_without_tables)
 
@@ -6053,6 +6219,38 @@ def _extract_pdfplumber_layout(
                     native_symbol_glyph_mappings=native_symbol_mappings,
                 )
             )
+    # Rebuild the same source-bound layout on fresh OCR and both cache paths.
+    for layout in layouts:
+        if not layout.ocr_lines:
+            continue
+        grid = layout.ocr_lines[0].pop("_scan_grid", None)
+        scan_page = layout.ocr_lines[0].pop("_scan_page", False)
+        if layout.tables or layout.ocr_acceptance_reason == "regions_enhanced":
+            continue
+        if grid:
+            xs, ys = grid
+            if len(xs) <= min_cols or len(ys) <= min_rows:
+                continue
+            bound = grid_cells(layout.ocr_lines, xs, ys)
+            if bound:
+                cells, located, outside = bound
+                layout.tables.append(_PdfTable(
+                    (xs[0], ys[0], xs[-1], ys[-1]), cells, located, scan_grid=True
+                ))
+                layout.ocr_lines = outside
+                layout.text_without_tables = "\n\n".join(line["text"] for line in outside)
+            continue
+        if layout_reading_order_enabled and layout.column_count_hint == 1 and scan_page:
+            groups = column_groups(layout.ocr_lines, layout.width, layout.height)
+            if groups:
+                layout.column_count_hint = 2
+                layout.layout_reading_order_applied = True
+                layout.layout_reading_order_strategy = "ocr-column-reflow"
+                layout.layout_reading_order_confidence = None
+                layout.ocr_lines = [line for group in groups for line in group]
+                layout.text_without_tables = "\n\n".join(
+                    "\n".join(line["text"] for line in group) for group in groups
+                )
     _filter_repeated_pdf_figure_regions(layouts)
     return layouts
 
@@ -6463,6 +6661,54 @@ def _ocr_stage_lines_from_image(
     return paragraphs, None
 
 
+def _ocr_center_in_box(row: Sequence[float], box: Sequence[float]) -> bool:
+    return (box[0] <= (row[0] + row[2]) / 2 < box[2]
+            and box[1] <= (row[1] + row[3]) / 2 < box[3])
+
+
+def _displaced_cid_layer(
+    page: Any, lines: Sequence[_PageTextLine], resolution: int,
+) -> tuple[Any, list[_PageTextLine], list[tuple[float, float, float, float]]] | None:
+    """Confirm unusable text coordinates before replacing region OCR with one page pass."""
+    from collections import Counter
+
+    # A literal "(cid:...)" typed in a document is not a missing PDF glyph.
+    glyph = re.compile(r"\(cid:\d+\)")
+    missing = Counter(token for line in lines for token in glyph.findall(line.text))
+    if not missing or sum(bool(glyph.search(line.text)) for line in lines) * 2 <= len(lines):
+        return None
+    chars = getattr(page, "chars", ()) or ()
+    if missing - Counter(str(c.get("text", "")) for c in chars if isinstance(c, Mapping)):
+        return None
+    bounds = (0, 0, page.width, page.height)
+    # Non-zero origins and cropped pages require a different raster transform.
+    if tuple(getattr(page, "bbox", bounds)) != bounds or tuple(getattr(page, "cropbox", None) or bounds) != bounds:
+        return None
+    try:
+        raster = page.to_image(resolution=resolution).original.convert("RGB")
+    except Exception:
+        return None
+    sx, sy = raster.width / page.width, raster.height / page.height
+    readable = []
+    damaged = []
+    displaced = False
+    for line in lines:
+        visible = _visible_ocr_regions(page, [(line.x0, line.top, line.x1, line.bottom)])
+        if not visible:
+            displaced = True
+            continue
+        left, top, right, bottom = visible[0]
+        pixels = (math.floor(left * sx), math.floor(top * sy),
+                  math.ceil(right * sx), math.ceil(bottom * sy))
+        if raster.crop(pixels).getextrema() == ((255, 255),) * 3:
+            displaced = True
+        elif glyph.search(line.text):
+            damaged.append(visible[0])
+        else:
+            readable.append(line)
+    return (raster, readable, damaged) if displaced else None
+
+
 def _extract_ocr_text_from_page(
     page: Any,
     *,
@@ -6472,21 +6718,36 @@ def _extract_ocr_text_from_page(
     confidence_threshold: float,
     column_count_hint: int,
     merge_line_gap_ratio: float,
+    rendered: Any = None,
 ) -> tuple[str | None, str | None, _OcrStageTimings]:
     timings = _OcrStageTimings()
     try:
-        from PIL import ImageDraw  # type: ignore
+        from PIL import Image, ImageDraw  # type: ignore
     except ImportError:
         return None, "ocr_dependencies_missing", timings
 
     render_started = time.monotonic()
     try:
-        rendered = page.to_image(resolution=resolution).original.convert("RGB")
+        if rendered is None:
+            rendered = page.to_image(resolution=resolution).original.convert("RGB")
     except Exception:
         timings.render_elapsed_s = round(time.monotonic() - render_started, 6)
         timings.total_elapsed_s = timings.render_elapsed_s
         return None, "ocr_render_failed", timings
 
+    scan = (not table_bboxes and not getattr(page, "chars", None)
+            and isinstance(rendered, Image.Image))
+    grid = ruled_grid(rendered) if scan else None
+    if grid and isinstance(engine, RapidOcrEngineAdapter) and resolution < 144:
+        # Small cell glyphs suffer at preview resolution. Restrict the extra
+        # render to confirmed grids; retain the original on a failed retry.
+        try:
+            sharper = page.to_image(resolution=144).original.convert("RGB")
+            sharper_grid = ruled_grid(sharper)
+            if sharper_grid:
+                rendered, grid = sharper, sharper_grid
+        except Exception:
+            _LOGGER.debug("Higher-resolution scan grid unavailable", exc_info=True)
     if table_bboxes:
         draw = ImageDraw.Draw(rendered)
         scale_x = rendered.width / max(float(page.width or 1.0), 1.0)
@@ -6517,6 +6778,25 @@ def _extract_ocr_text_from_page(
         return None, error, timings
     if not paragraphs:
         return None, "empty_ocr_text", timings
+    if scan and timings.ocr_lines:
+        # Cache the raster evidence in PDF coordinates with the page records.
+        if grid:
+            xs, ys = grid
+            timings.ocr_lines[0]["_scan_grid"] = (
+                [x * float(page.width) / rendered.width for x in xs],
+                [y * float(page.height) / rendered.height for y in ys],
+            )
+            if isinstance(engine, RapidOcrEngineAdapter) and callable(getattr(engine, "text_recognizer", None)):
+                from .ocr_cell_context import recover_numeric_cells
+
+                started = time.monotonic()
+                recover_numeric_cells(
+                    rendered, grid, timings.ocr_lines[0]["_scan_grid"],
+                    timings.ocr_lines, engine.text_recognizer, confidence_threshold,
+                )
+                timings.engine_exec_elapsed_s += round(time.monotonic() - started, 6)
+        else:
+            timings.ocr_lines[0]["_scan_page"] = True
     return "\n\n".join(paragraphs), None, timings
 
 

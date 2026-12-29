@@ -35,7 +35,7 @@ from .publication import (
 )
 from .quality import evaluate_parse_quality
 
-VALIDATION_RULE_VERSION = "2026-09-publication-validation-rules-v1"
+VALIDATION_RULE_VERSION = "2026-12-publication-validation-rules-v2"
 
 #: Artifact family -> the staged view that satisfies it.
 _ARTIFACT_STAGE_KEYS: Mapping[str, tuple[str, ...]] = {
@@ -276,6 +276,28 @@ def validate_run(
                 message="OCR failed on one or more pages",
                 metric="ocr_failed_pages",
                 observed=quality.ocr_failed_pages,
+                threshold=0,
+            )
+        )
+    uncertain_tables = 0
+    for block in blocks:
+        if block.type != "table":
+            continue
+        meta = block.metadata or {}
+        if meta.get("ocr_unresolved_cells") or any(
+            isinstance(line, Mapping) and line.get("context_candidate") is not None
+            for line in meta.get("lines") or ()
+        ):
+            uncertain_tables += 1
+    if uncertain_tables:
+        metrics["uncertain_ocr_tables"] = uncertain_tables
+        rules.append(
+            ValidationRule(
+                code="uncertain_ocr_tables",
+                status=ValidationStatus.NEEDS_REVIEW,
+                message="Table cells contain missing or conflicting OCR readings",
+                metric="uncertain_ocr_tables",
+                observed=uncertain_tables,
                 threshold=0,
             )
         )

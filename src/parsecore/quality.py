@@ -246,6 +246,22 @@ def _block_content_evidence_pages(block: Block, *, home_page: int) -> set[int]:
         and (bool(str(block.content or "").strip()) or _has_table_cell_content(metadata))
     )
     pages = {home_page} if home_page > 0 and has_content else set()
+    segments = metadata.get("page_segments")
+    if has_content and metadata.get("cross_page_continuation") and isinstance(segments, list):
+        last = _page_number_with_default(metadata.get("page_end"), default=home_page)
+        previous_end = 0
+        for index, segment in enumerate(segments):
+            if not isinstance(segment, dict):
+                break
+            start, end = segment.get("start"), segment.get("end")
+            page = segment.get("page")
+            if (type(start) is not int or type(end) is not int or type(page) is not int
+                    or not previous_end <= start < end <= len(block.content)
+                    or page != home_page + index or page > last):
+                break
+            if block.content[start:end].strip():
+                pages.add(page)
+            previous_end = end
     lines = metadata.get("lines")
     if isinstance(lines, (list, tuple)):
         for line in lines:
