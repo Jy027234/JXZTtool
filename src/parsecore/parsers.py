@@ -68,7 +68,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2026-12-sparse-cid-and-bands-v6"
+_PDF_OCR_OUTPUT_VERSION = "2026-12-sparse-cid-and-bands-v7"
 
 
 def _pdf_ocr_cache_identity(
@@ -6934,7 +6934,7 @@ def _extract_ocr_region_lines(
         # context only, never material from the adjacent row or table.
         from PIL import ImageOps
 
-        pad = max(4, round(resolution / 24))
+        pad = max(6, round(resolution / 24))
         before = len(timings.ocr_lines)
         retry, error = read_band(ImageOps.expand(rendered, border=pad, fill="white"), pad)
         del timings.ocr_lines[before:]

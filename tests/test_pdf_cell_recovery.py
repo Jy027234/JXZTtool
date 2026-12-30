@@ -68,7 +68,7 @@ def test_narrow_region_retry_keeps_page_coordinates_and_drops_padding():
     page.crop.return_value.to_image.return_value.original = image
     timings = _OcrStageTimings()
     records, error = _extract_ocr_region_lines(
-        page, bbox=(10, 30, 110, 40), engine=Local(object()), resolution=144,
+        page, bbox=(10, 30, 110, 40), engine=Local(object()), resolution=110,
         confidence_threshold=.5, merge_line_gap_ratio=1, timings=timings,
     )
     assert error is None and records == timings.ocr_lines
