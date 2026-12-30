@@ -74,3 +74,24 @@ def test_narrow_region_retry_keeps_page_coordinates_and_drops_padding():
     assert error is None and records == timings.ocr_lines
     assert [r["text"] for r in records] == ["Body"]
     assert records[0]["bbox"] == (10, 30, 110, 40)
+
+
+def test_blank_requires_second_render_and_never_drops_a_disagreement():
+    from types import SimpleNamespace
+    from parsecore.pdf_cell_recovery import verify_visual_blanks
+
+    page = SimpleNamespace(page_number=1, width=400, height=600)
+    source = SimpleNamespace(rotation=0, rect=page, get_pixmap=Mock())
+    for document, ink, expected in ((None, False, False), ([source], True, False), ([source], False, True)):
+        image = ruled()
+        if ink:
+            ImageDraw.Draw(image).point((12, 10), fill="black")
+        source.get_pixmap.return_value = SimpleNamespace(
+            width=image.width, height=image.height, samples=image.tobytes()
+        )
+        item = {"bbox": (1, 1, 33, 17), "row_index": 2, "col_index": 1}
+        table = SimpleNamespace(visual_blanks=[item], unresolved_cells=[])
+        verify_visual_blanks(document, page, table)
+        assert bool(table.visual_blanks) is expected
+        assert bool(table.unresolved_cells) is not expected
+        assert (table.visual_blanks or table.unresolved_cells)[0]["row_index"] == 2

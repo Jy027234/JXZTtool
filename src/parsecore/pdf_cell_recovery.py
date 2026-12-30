@@ -32,6 +32,8 @@ def inspect_cell(image, recognize, threshold):
     y, x = np.nonzero(ink)
     if not len(x):
         return {"status": "visually_empty"}
+    if recognize is None:
+        return {"status": "ink_present"}
     if x.min() == 0 or x.max() == w - 1 or y.min() == 0 or y.max() == h - 1:
         return {"status": "edge_or_rule"}
     crop = pixels[y.min():y.max() + 1, x.min():x.max() + 1]
@@ -65,3 +67,34 @@ def inspect_cell(image, recognize, threshold):
         if len(scores) >= 2:
             return {"status": "candidate", "candidate": candidate, "confidence": round(min(scores), 4)}
     return {"status": "conflict" if len(votes) > 1 else "insufficient_confidence"}
+
+def verify_visual_blanks(document, page, table):
+    """Keep a blank only when both renderers show an empty ruled cell."""
+    if not table.visual_blanks:
+        return
+    source = None
+    if document is not None:
+        try:
+            candidate = document[page.page_number - 1]
+            if (not candidate.rotation and abs(candidate.rect.width - page.width) < .01
+                    and abs(candidate.rect.height - page.height) < .01):
+                source = candidate
+        except Exception:
+            source = None
+    accepted = []
+    for item in table.visual_blanks:
+        status = "secondary_render_unavailable"
+        if source is not None:
+            try:
+                from PIL import Image
+
+                pix = source.get_pixmap(clip=item["bbox"], dpi=360, alpha=False)
+                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                status = inspect_cell(image, None, 0)["status"]
+            except Exception:
+                status = "secondary_render_failed"
+        if status == "visually_empty":
+            accepted.append(dict(item, independent_render=True))
+        else:
+            table.unresolved_cells.append(dict(item, status=status))
+    table.visual_blanks = accepted

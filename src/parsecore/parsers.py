@@ -45,7 +45,7 @@ from .ocr_cache import (
 from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence
 from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
-from .pdf_cell_recovery import inspect_cell
+from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import native_review_document, review_native_cells
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
@@ -6036,6 +6036,7 @@ def _extract_pdfplumber_layout(
                         ]
                     if aligned and ocr_table_fn is not None:
                         ocr_table_fn(page, result, [boxes[i] for i in kept], index, len(tables) + 1)
+                        verify_visual_blanks(native_review, page, result)
                     tables.append(result)
                     table_bboxes.append(bbox)  # type: ignore[arg-type]
             needs_words = (
