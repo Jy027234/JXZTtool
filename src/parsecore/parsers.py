@@ -47,6 +47,8 @@ from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import native_review_document, review_native_cells
+from .pdf_ocr_conflicts import mark_body_conflicts
+from .pdf_table_structure import is_indented_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
 from .pdf_table_rows import (
@@ -68,7 +70,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2026-12-sparse-cid-and-bands-v7"
+_PDF_OCR_OUTPUT_VERSION = "2026-12-recognition-review-v8"
 
 
 def _pdf_ocr_cache_identity(
@@ -1957,6 +1959,11 @@ class PdfTextParser(ParserAdapter):
         if engine is None:
             timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
             return None, reason, engine_error_reason or "provider_unavailable", timings
+        def check_conflicts() -> None:
+            if isinstance(engine, RapidOcrEngineAdapter) and callable(getattr(engine, "text_recognizer", None)):
+                mark_body_conflicts(page, timings.ocr_lines, engine.text_recognizer, self._ocr_confidence_threshold)
+                timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
+
         # Do not trust crops from a displaced text layer. Keep this local:
         # a remote region provider must not receive a whole page unexpectedly.
         displaced = None
@@ -1990,6 +1997,7 @@ class PdfTextParser(ParserAdapter):
                     merged_lines,
                 )
                 timings.ocr_lines = merged_lines
+                check_conflicts()
                 text = _text_from_merged_lines(
                     merged_lines,
                     column_count_hint=column_count_hint,
@@ -2054,6 +2062,7 @@ class PdfTextParser(ParserAdapter):
             return None, reason, ocr_error_reason or "empty_ocr_text", timings
         if displaced is None:
             timings.ocr_region_failures.clear()
+        check_conflicts()
         return text, reason, None, timings
 
     def parse(self, request: ParseRequest) -> Sequence[Block]:
@@ -2526,8 +2535,8 @@ class PdfTextParser(ParserAdapter):
                     if getattr(table, "unresolved_cells", None):
                         blocks[-1].metadata.update(
                             ocr_attempted=True, ocr_unresolved_cells=table.unresolved_cells,
-                            quality_flags=["unresolved_table_cells"],
                         )
+                        blocks[-1].metadata.setdefault("quality_flags", []).append("unresolved_table_cells")
                     source_region = _pdf_source_region(
                         kind="pdf_table",
                         page_number=page_number,
@@ -5992,6 +6001,7 @@ def _extract_pdfplumber_layout(
             tables: list[_PdfTable] = []
             table_bboxes: list[tuple[float, float, float, float]] = []
             page_has_rotated_text = _page_has_rotated_text(getattr(page, "chars", None) or [])
+            recovered_prose = False
             if table_page_numbers is None or index in table_page_numbers:
                 try:
                     found = page.find_tables() or []
@@ -6014,6 +6024,9 @@ def _extract_pdfplumber_layout(
                     aligned = len(boxes) == len(cells) and all(
                         len(row) == len(box) for row, box in zip(cells, boxes)
                     )
+                    if aligned and not page_has_rotated_text and is_indented_prose(page, boxes, cells):
+                        recovered_prose = True
+                        continue
                     native_notes = []
                     if aligned and not page_has_rotated_text and not any(
                         _garbled_table_cell(c or "") for row in cells for c in row
@@ -6183,6 +6196,7 @@ def _extract_pdfplumber_layout(
                             ocr_cache is not None
                             and ocr_cache.enabled
                             and not regions_enhanced
+                            and not getattr(ocr_timings, "ocr_region_failures", None)
                             and getattr(ocr_timings, "verified_native_lines", None) is None
                         ):
                             ocr_cache.put(
@@ -6207,6 +6221,17 @@ def _extract_pdfplumber_layout(
                                 native, column_count_hint=column_count_hint,
                                 page_width=page.width, page_height=page.height,
                             )
+
+            if recovered_prose and not ocr_lines and ocr_attempt_reason is None:
+                body = _filter_page_excluding_bboxes(page, table_bboxes) if table_bboxes else page
+                extract = getattr(body, "extract_text_lines", None)
+                if callable(extract):
+                    native = [
+                        {"text": line["text"], "source_kind": "pdf_native_text",
+                         "bbox": (line["x0"], line["top"], line["x1"], line["bottom"])}
+                        for line in extract(return_chars=False) or ()
+                    ]
+                    ocr_lines = _ocr_line_records_for_page(native, page_number=index, page=page)
 
             final_text_token_count = _estimate_token_count(text_without_tables)
 

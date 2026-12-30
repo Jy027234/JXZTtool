@@ -34,8 +34,9 @@ from .publication import (
     ValidationStatus,
 )
 from .quality import evaluate_parse_quality
+from .recognition_review import recognition_items
 
-VALIDATION_RULE_VERSION = "2026-12-publication-validation-rules-v3"
+VALIDATION_RULE_VERSION = "2026-12-publication-validation-rules-v4"
 
 #: Artifact family -> the staged view that satisfies it.
 _ARTIFACT_STAGE_KEYS: Mapping[str, tuple[str, ...]] = {
@@ -312,6 +313,15 @@ def validate_run(
                 threshold=0,
             )
         )
+    findings = recognition_items(blocks)
+    if findings:
+        metrics["review_items"] = findings
+        metrics["recognition_review_count"] = len(findings)
+        rules.append(ValidationRule(
+            code="recognition_review", status=ValidationStatus.NEEDS_REVIEW,
+            message="Unresolved readings require itemized review",
+            metric="recognition_review_count", observed=len(findings), threshold=0,
+        ))
     if quality.suspect_signature_pages:
         rules.append(
             ValidationRule(

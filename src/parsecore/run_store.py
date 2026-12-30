@@ -33,6 +33,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from .models import Block, BlockType, Chunk
+from .recognition_review import accepted_decisions, review_items
 from .publication import (
     ARTIFACT_PROFILES,
     SQLITE_RUN_STORE_CAPABILITIES,
@@ -1076,6 +1077,13 @@ class SQLiteRunStore:
                     profile=effective_profile,
                     durable_index=durable_index,
                 )
+            items = review_items(parse_run_id, report)
+            if allowed and items:
+                decisions = accepted_decisions(items, reviewed or {})
+                if decision is None or decisions is None or type(expected_generation) is not int:
+                    allowed, reason = False, "item_review_required"
+                else:
+                    decision["review_decisions"] = decisions
             if not allowed:
                 raise PublicationPolicyError(
                     f"run {parse_run_id} may not be published: {reason}"
@@ -1793,6 +1801,10 @@ class SQLiteRunStore:
                 "is_formal_version": False,
             }
         )
+        if preview is not None and preview_payload is not None:
+            items = review_items(preview.parse_run_id, preview.validation_report)
+            if items:
+                preview_payload["review_items"] = items
         if pointer is None or active is None:
             return {
                 "active_run_id": None,

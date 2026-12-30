@@ -535,6 +535,7 @@ class ParseRuntime:
                 status=resolved_status,
                 reason=resolved_reason,
                 metrics=resolved_metrics,
+                rule_version=report.rule_version if report else "",
             )
             result = self.run_store.publish_run(
                 parse_run_id=run.parse_run_id,
@@ -610,6 +611,7 @@ class ParseRuntime:
         expected_generation: int | None = None,
         reason: str = "",
         reviewer: str = "",
+        review_decisions: list[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Make a reviewed preview run the formal version of a document.
 
@@ -631,6 +633,8 @@ class ParseRuntime:
 
         if not self.run_publication_ready or self.run_store is None:
             raise RuntimeError("run publication is not available for this backend")
+        if review_decisions is not None and (expected_generation is None or not parse_run_id):
+            raise PublicationPolicyError("Item review requires a run and generation", policy_reason="item_review_required")
         if expected_generation is None:
             state = self.publication_state(doc_id=doc_id, tenant_id=tenant_id)
             expected_generation = int(state.get("publication_generation") or 0)
@@ -653,7 +657,7 @@ class ParseRuntime:
             durable_index=self._index_supports_run_isolation(),
             profile=str(record.artifact_profile or self.settings.runtime.run_artifact_profile or "default"),
             actor=reviewer or "reviewer",
-            reviewed={"reason": reason, "reviewer": reviewer},
+            reviewed={"reason": reason, "reviewer": reviewer, "review_decisions": review_decisions},
         )
         payload = result.as_payload()
         payload["review"] = {"reason": reason, "reviewer": reviewer}

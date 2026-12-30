@@ -1148,6 +1148,11 @@ class ApiRoutes:
             payload = {}
         reason = str(payload.get("reason") or "").strip()
         reviewer = str(payload.get("reviewer") or "").strip()
+        if "review_decisions" in payload and not all(isinstance(payload.get(k), str) for k in ("reason", "reviewer")):
+            return _error_response(
+                request, code="review_decision_required",
+                message="Item review requires a reviewer and a reason", status_code=400,
+            )
         if not reason and not reviewer:
             return _error_response(
                 request,
@@ -1178,6 +1183,7 @@ class ApiRoutes:
                 tenant_id=tenant_id,
                 parse_run_id=run_id,
                 expected_generation=generation,
+                review_decisions=payload.get("review_decisions"),
                 reason=reason,
                 reviewer=reviewer,
             )

@@ -1,4 +1,4 @@
-"""Cross-check native table text against PDF clipping, without OCR or new cells."""
+"""Cross-check native table text against PDF clipping and accessibility text."""
 
 from collections import Counter
 from contextlib import contextmanager
@@ -28,8 +28,8 @@ def native_review_document(file_path):
 
 
 def _glyphs(page, flags):
-    # Ignore accessibility replacements in both passes: ActualText can differ
-    # from the painted digits, which a clipping fix must never reinterpret.
+    # Both clipping passes ignore ActualText. A separate review-only pass can
+    # compare it to the painted glyphs but must never drive a replacement.
     result = []
     for block in page.get_text("rawdict", flags=flags)["blocks"]:
         for line in block.get("lines", ()):
@@ -95,21 +95,68 @@ def _leader_drift(native, original, native_chars, inside):
     return False
 
 
-def _compare(boxes, cells, full, visible, native_chars):
+def _superscript_digit(c):
+    return c.isdigit() and unicodedata.decomposition(c).startswith("<super>")
+
+
+def _symbol_conflicts(value, inside, retained, actual):
+    """Locate contradictory ActualText without normalizing genuine exponents."""
+    offsets = [i for i, c in enumerate(value) if not c.isspace()]
+    glyphs = [g for g in inside if g["text"].strip()]
+    if (len(glyphs) != len(offsets)
+            or any(value[i] != g["text"] for i, g in zip(offsets, glyphs))):
+        return []
+    # A replacement span can cover several glyphs. Require unambiguous
+    # one-to-one placement, including any repeated symbols in the same cell.
+    alternatives = [g for g in actual if g["text"].strip()]
+    painted = [g for g in retained if g["text"].strip()]
+    if [g["origin"] for g in painted] != [g["origin"] for g in alternatives]:
+        return []
+    counts = Counter(g["origin"] for g in glyphs)
+    by_origin = {g["origin"]: g["text"] for g in alternatives}
+    conflicts = []
+    for i, glyph in zip(offsets, glyphs):
+        origin = glyph["origin"]
+        candidate = by_origin.get(origin, "")
+        if (_superscript_digit(value[i]) and counts[origin] == 1
+                and len(candidate) == 1 and candidate != "\ufffd"
+                and unicodedata.category(candidate)[0] in ("P", "S")):
+            conflicts.append({
+                "char_index": i, "original": value[i], "candidate": candidate,
+                "bbox": [glyph[k] for k in ("x0", "top", "x1", "bottom")],
+            })
+    return conflicts
+
+
+def _compare(boxes, cells, full, visible, native_chars, *, actual=None, check_clipping=True):
     from pdfplumber.utils import extract_text
 
     candidates = []
+    notes = []
     for i, row in enumerate(boxes):
         for j, box in enumerate(row):
-            if box is None:
+            value = cells[i][j] or ""
+            check_symbol = actual is not None and any(map(_superscript_digit, value))
+            if box is None or not (check_symbol or check_clipping):
                 continue
             inside = _inside(full, box)
             retained = _inside(visible, box)
             before, after = _identity(inside), _identity(retained)
             if not after <= before:
                 continue
+            if check_symbol:
+                conflicts = _symbol_conflicts(value, inside, retained, _inside(actual, box))
+                if conflicts:
+                    notes.append({
+                        "row_index": i, "col_index": j, "status": "needs_review",
+                        "reason": "superscript_symbol_conflict", "candidate_source": "ActualText",
+                        "glyph_conflicts": conflicts, "bbox": list(box),
+                    })
+                    continue
+            if not check_clipping:
+                continue
             text = extract_text(retained)
-            native = _compact(cells[i][j] or "")
+            native = _compact(value)
             if native == _compact(text):
                 continue
             original = _compact(extract_text(inside))
@@ -128,7 +175,6 @@ def _compare(boxes, cells, full, visible, native_chars):
                 continue
             candidates.append((i, j, text, status))
 
-    notes = []
     for i, j, text, status in candidates:
         if status != "needs_review":
             cells[i][j] = text
@@ -152,9 +198,16 @@ def review_native_cells(document, page, boxes, cells):
         flags = (pdf.TEXTFLAGS_RAWDICT | pdf.TEXT_IGNORE_ACTUALTEXT) & ~pdf.TEXT_PRESERVE_IMAGES
         full = _glyphs(source, flags & ~pdf.TEXT_CLIP)
         visible = _glyphs(source, flags | pdf.TEXT_CLIP)
-        if not full or visible is None or not _identity(visible) < _identity(full):
+        if not full or visible is None:
             return []
-        return _compare(boxes, cells, full, visible, page.chars)
+        actual = None
+        if any(_superscript_digit(c) for row in cells for value in row for c in value or ""):
+            actual = _glyphs(source, (flags | pdf.TEXT_CLIP) & ~pdf.TEXT_IGNORE_ACTUALTEXT)
+        clipped = _identity(visible) < _identity(full)
+        if not clipped and (not actual or actual == visible):
+            return []
+        return _compare(boxes, cells, full, visible, page.chars,
+                        actual=actual, check_clipping=clipped)
     except Exception as exc:
         _LOGGER.warning("Native table comparison skipped on page %s (%s)",
                         page.page_number, type(exc).__name__)

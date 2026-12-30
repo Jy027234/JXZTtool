@@ -1,0 +1,78 @@
+"""Itemized recognition exceptions. Readings stay on the original preview blocks."""
+
+from collections.abc import Mapping
+from typing import Any
+
+from .garble import _CID_TOKEN_RE
+
+
+def recognition_items(blocks):
+    items = []
+    seen = set()
+    for block in blocks:
+        meta = block.metadata or {}
+        page = meta.get("page", 1)
+
+        def add(code, evidence, *, page_level=False):
+            item = {"code": code, "page": page, "block_id": block.block_id}
+            if not page_level and "table_index" in meta:
+                item["table_index"] = meta["table_index"]
+            for key in ("row_index", "col_index", "source_row_index", "line_id", "bbox"):
+                if evidence.get(key) is not None:
+                    item[key] = evidence[key]
+            # Page diagnostics repeat on each block. A line can span two paragraphs.
+            if page_level or item.get("line_id"):
+                key = (page, str(code), str(item.get("line_id")), str(item.get("bbox", ())))
+                if key in seen:
+                    return
+                seen.add(key)
+            items.append(item)
+
+        if meta.get("ocr_error_reason"):
+            add("ocr_failed", {}, page_level=True)
+        for failure in meta.get("ocr_region_failures") or ():
+            add("ocr_region_failure", failure if isinstance(failure, Mapping) else {}, page_level=True)
+        if _CID_TOKEN_RE.search(block.content or ""):
+            add("cid_garble", meta)
+        if block.type == "table":
+            for note in meta.get("native_cell_review") or ():
+                if isinstance(note, Mapping) and note.get("status") == "needs_review":
+                    code = ("superscript_symbol_conflict" if note.get("reason") == "superscript_symbol_conflict"
+                            else "native_cell_ambiguous")
+                    add(code, note)
+            for note in meta.get("ocr_unresolved_cells") or ():
+                add("ocr_unresolved_cell", note if isinstance(note, Mapping) else {})
+        for line in meta.get("lines") or ():
+            if not isinstance(line, Mapping):
+                continue
+            if line.get("review_reason"):
+                code = line["review_reason"]
+                add(code if code in ("ocr_numeric_conflict", "ocr_text_conflict") else "line_conflict", line)
+            if block.type == "table" and line.get("context_candidate") is not None:
+                add("ocr_context_conflict", line)
+    return items
+
+
+def review_items(run_id, report):
+    findings = ((report or {}).get("metrics") or {}).get("review_items") or ()
+    return [dict(item, item_id=f"{run_id}:{i}") for i, item in enumerate(findings, 1)]
+
+
+def accepted_decisions(items, reviewed) -> list[dict[str, Any]] | None:
+    """Reject omissions, duplicates, foreign IDs and decisions requiring edits."""
+    submitted = reviewed.get("review_decisions")
+    if not isinstance(submitted, list) or len(submitted) != len(items):
+        return None
+    if not all(isinstance(reviewed.get(k), str) and reviewed[k].strip() for k in ("reviewer", "reason")):
+        return None
+    remaining = {item["item_id"] for item in items}
+    decisions = []
+    for entry in submitted:
+        if not isinstance(entry, Mapping) or entry.get("decision") != "accept_as_is":
+            return None
+        key, reason = entry.get("item_id"), entry.get("reason")
+        if not isinstance(key, str) or key not in remaining or not isinstance(reason, str) or not reason.strip():
+            return None
+        remaining.remove(key)
+        decisions.append({"item_id": key, "decision": "accept_as_is", "reason": reason.strip()})
+    return decisions if not remaining else None

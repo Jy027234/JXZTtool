@@ -132,7 +132,16 @@ def extended_checks(private, fixture_root):
                         or any(n.get("status") == "needs_review" for n in meta.get("native_cell_review", []))
                         or any(line.get("context_candidate") is not None for line in meta.get("lines", []))):
                     unresolved += 1
-        if len(runs) < 6 or unresolved:
+        pending_items = 0
+        for rid, raw in con.execute(
+            "SELECT parse_run_id,validation_report_json FROM parse_runs "
+            "WHERE doc_id LIKE 'regression:%' AND sealed_at IS NOT NULL AND execution_status='succeeded'"
+        ):
+            if rid in runs:
+                report = json.loads(raw or "{}")
+                pending_items += len(report.get("metrics", {}).get("review_items", []))
+        print("pending_recognition_items", pending_items, flush=True)
+        if len(runs) < 6 or unresolved or pending_items:
             failures.append("cell_review")
         print("real_runs", len(runs), "pending_tables", unresolved, flush=True)
     return failures
