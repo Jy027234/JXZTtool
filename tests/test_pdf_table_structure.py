@@ -78,3 +78,21 @@ def test_sparse_grid_is_preserved_when_each_row_has_one_value(tmp_path):
     assert table.metadata["cells"] == [
         ["Value 0", ""], ["", "Value 1"], ["Value 2", ""], ["", "Value 3"],
     ]
+
+
+def test_whole_page_ocr_cannot_silently_replace_recovered_native_prose():
+    from parsecore.pdf_table_structure import reconcile_prose
+
+    rows = [((5, 10, 95, 20), "unit A"), ((5, 20, 95, 30), "unit B")]
+    lines = [dict(text="unit C", bbox=(6, 11, 94, 19), confidence=0.99),
+             dict(text="unit B", bbox=(6, 21, 94, 29))]
+    failures = []
+    assert reconcile_prose(rows, lines, failures)
+    assert [line["text"] for line in lines] == ["unit A", "unit B"]
+    assert lines[0]["review_candidate"] == "unit C"
+    assert lines[0]["review_reason"] == "native_ocr_conflict"
+    assert lines[0]["candidate_confidence"] == 0.99 and "confidence" not in lines[0]
+    assert "review_candidate" not in lines[1]
+    assert not failures
+    assert not reconcile_prose(rows, [lines[1], lines[1]], failures)
+    assert [f["bbox"] for f in failures] == [list(box) for box, _ in rows]

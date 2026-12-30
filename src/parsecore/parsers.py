@@ -48,7 +48,7 @@ from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import native_review_document, review_native_cells
 from .pdf_ocr_conflicts import mark_body_conflicts
-from .pdf_table_structure import is_indented_prose
+from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
 from .pdf_table_rows import (
@@ -70,7 +70,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2026-12-recognition-review-v8"
+_PDF_OCR_OUTPUT_VERSION = "2026-12-recognition-review-v9"
 
 
 def _pdf_ocr_cache_identity(
@@ -6001,7 +6001,7 @@ def _extract_pdfplumber_layout(
             tables: list[_PdfTable] = []
             table_bboxes: list[tuple[float, float, float, float]] = []
             page_has_rotated_text = _page_has_rotated_text(getattr(page, "chars", None) or [])
-            recovered_prose = False
+            recovered_prose = []
             if table_page_numbers is None or index in table_page_numbers:
                 try:
                     found = page.find_tables() or []
@@ -6024,8 +6024,12 @@ def _extract_pdfplumber_layout(
                     aligned = len(boxes) == len(cells) and all(
                         len(row) == len(box) for row, box in zip(cells, boxes)
                     )
-                    if aligned and not page_has_rotated_text and is_indented_prose(page, boxes, cells):
-                        recovered_prose = True
+                    if (aligned and not page_has_rotated_text and is_indented_prose(page, boxes, cells)
+                            and not any(_garbled_table_cell(c or "") for row in cells for c in row)):
+                        recovered_prose.extend(
+                            (box, value) for row, values in zip(boxes, cells)
+                            for box, value in zip(row, values) if box is not None
+                        )
                         continue
                     native_notes = []
                     if aligned and not page_has_rotated_text and not any(
@@ -6222,6 +6226,13 @@ def _extract_pdfplumber_layout(
                                 page_width=page.width, page_height=page.height,
                             )
 
+            if recovered_prose and ocr_fallback_reason and reconcile_prose(
+                recovered_prose, ocr_lines, ocr_timings.ocr_region_failures,
+            ):
+                text_without_tables = _text_from_merged_lines(
+                    ocr_lines, column_count_hint=column_count_hint,
+                    page_width=page.width, page_height=page.height,
+                )
             if recovered_prose and not ocr_lines and ocr_attempt_reason is None:
                 body = _filter_page_excluding_bboxes(page, table_bboxes) if table_bboxes else page
                 extract = getattr(body, "extract_text_lines", None)

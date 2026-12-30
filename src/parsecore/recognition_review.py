@@ -47,7 +47,7 @@ def recognition_items(blocks):
                 continue
             if line.get("review_reason"):
                 code = line["review_reason"]
-                add(code if code in ("ocr_numeric_conflict", "ocr_text_conflict") else "line_conflict", line)
+                add(code if code in ("ocr_numeric_conflict", "ocr_text_conflict", "native_ocr_conflict") else "line_conflict", line)
             if block.type == "table" and line.get("context_candidate") is not None:
                 add("ocr_context_conflict", line)
     return items

@@ -60,3 +60,34 @@ def is_indented_prose(
         )
         for box in lines
     )
+
+
+def reconcile_prose(rows, lines, failures):
+    """Keep native text for a one-to-one OCR match, retaining any disagreement."""
+    changed = False
+    for box, native in rows:
+        left, top, right, bottom = box
+        matches = []
+        for line in lines:
+            bounds = line.get("bbox")
+            if not bounds or len(bounds) != 4:
+                continue
+            x0, y0, x1, y1 = bounds
+            if left <= (x0 + x1) / 2 < right and top <= (y0 + y1) / 2 < bottom:
+                matches.append(line)
+        if len(matches) != 1:
+            failures.append({"bbox": list(box), "reason": "prose_alignment_uncertain"})
+            continue
+        line = matches[0]
+        observed = line.get("text", "")
+        if "".join(observed.split()) == "".join(native.split()):
+            continue
+        if line.get("review_candidate"):
+            line["secondary_candidate"] = line["review_candidate"]
+        # Confidence belongs to the competing OCR reading, not the native text.
+        if "confidence" in line:
+            line["candidate_confidence"] = line.pop("confidence")
+        line.update(text=native, source_kind="pdf_native_text", bbox=list(box),
+                    review_candidate=observed, review_reason="native_ocr_conflict")
+        changed = True
+    return changed
