@@ -12,6 +12,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from tools import release_attestation as release
 
 
+# On Windows, restoring os.environ through patch.dict in another test can
+# delete inherited empty values while keeping their numbered Git keys.
+# Preserve just the empty entries from collection for the disposable repo.
+_EMPTY_GIT_VALUES = {k: "" for k, v in os.environ.items()
+                     if k.startswith("GIT_CONFIG_VALUE_") and v == ""}
+
+
 COUNTS = dict(tests_passed=1, tests_skipped=0, regression_passed=5,
               providers_completed=15, providers_skipped=15)
 
@@ -60,7 +67,9 @@ def test_incomplete_or_non_aggregate_reports_are_rejected(change):
 
 def test_verify_real_annotated_git_tag(tmp_path):
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(
+            ["git", *args], cwd=tmp_path, text=True, env={**_EMPTY_GIT_VALUES, **os.environ}
+        ).strip()
 
     git("init", "-q")
     (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.1.0"\n')
@@ -72,7 +81,7 @@ def test_verify_real_annotated_git_tag(tmp_path):
     note = sign(key, release.statement(tag, git("rev-parse", "HEAD"), COUNTS))
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "-c", "tag.gpgsign=false", "tag", "-a", tag, "-m", note)
-    with patch.object(release, "ROOT", tmp_path), patch.dict(
+    with patch.object(release, "ROOT", tmp_path), patch.object(release, "git", git), patch.dict(
         os.environ, PARSECORE_RELEASE_PUBLIC_KEY=public
     ):
         assert release.verify_tag(tag) == COUNTS
