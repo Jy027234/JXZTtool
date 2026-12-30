@@ -45,7 +45,9 @@ local-embedding = [
     "torch>=2.0,<3",
     "transformers>=4.40,<5",
 ]
+release = ["cryptography>=45,<48"]
 test = [
+    "cryptography>=45,<48",
     "jsonschema>=4.23,<5",
     "pytest>=8,<9",
     "httpx>=0.28,<1",

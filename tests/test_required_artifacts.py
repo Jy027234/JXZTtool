@@ -207,7 +207,7 @@ class ValidationWiringTests(unittest.TestCase):
         self.assertEqual(result["validation_report"]["status"], "passed")
         self.assertEqual(
             result["validation_report"]["rule_version"],
-            "2026-12-publication-validation-rules-v2",
+            "2026-12-publication-validation-rules-v3",
         )
 
     def test_placeholder_result_is_blocked_by_the_rules(self) -> None:

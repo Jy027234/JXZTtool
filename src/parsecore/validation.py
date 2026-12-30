@@ -35,7 +35,7 @@ from .publication import (
 )
 from .quality import evaluate_parse_quality
 
-VALIDATION_RULE_VERSION = "2026-12-publication-validation-rules-v2"
+VALIDATION_RULE_VERSION = "2026-12-publication-validation-rules-v3"
 
 #: Artifact family -> the staged view that satisfies it.
 _ARTIFACT_STAGE_KEYS: Mapping[str, tuple[str, ...]] = {
@@ -279,16 +279,27 @@ def validate_run(
                 threshold=0,
             )
         )
+    uncertain_native_tables = 0
     uncertain_tables = 0
     for block in blocks:
         if block.type != "table":
             continue
         meta = block.metadata or {}
+        if any(isinstance(note, Mapping) and note.get("status") == "needs_review"
+               for note in meta.get("native_cell_review") or ()):
+            uncertain_native_tables += 1
         if meta.get("ocr_unresolved_cells") or any(
             isinstance(line, Mapping) and line.get("context_candidate") is not None
             for line in meta.get("lines") or ()
         ):
             uncertain_tables += 1
+    if uncertain_native_tables:
+        metrics["uncertain_native_tables"] = uncertain_native_tables
+        rules.append(ValidationRule(
+            code="uncertain_native_tables", status=ValidationStatus.NEEDS_REVIEW,
+            message="Native table clipping or glyph assignment needs review",
+            metric="uncertain_native_tables", observed=uncertain_native_tables, threshold=0,
+        ))
     if uncertain_tables:
         metrics["uncertain_ocr_tables"] = uncertain_tables
         rules.append(
