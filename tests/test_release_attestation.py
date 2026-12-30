@@ -88,3 +88,24 @@ def test_verify_real_annotated_git_tag(tmp_path):
         git("-c", "tag.gpgsign=false", "tag", "v0.1.0-rc.3")
         with pytest.raises(ValueError):
             release.verify_tag("v0.1.0-rc.3")
+
+
+def test_checkpoints_write_outside_the_clean_candidate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools import verify_scan
+
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "private" / "qa.json"
+    report.parent.mkdir()
+    cursor = iter([SimpleNamespace(fetchone=lambda: ("run", "expected", "succeeded")), []])
+    db = SimpleNamespace(execute=lambda *args: next(cursor))
+    monkeypatch.setattr(verify_scan.sqlite3, "connect", lambda *args, **kwargs: db)
+    monkeypatch.setattr(verify_scan, "COUNT", 1)
+    monkeypatch.setattr(verify_scan.sys, "argv", ["verify_scan.py", "--out", str(report)])
+    with patch.object(verify_scan, "json", wraps=json) as codec:
+        codec.loads.return_value = {"fixtures": [{"fixture_sha256": "expected"}]}
+        with pytest.raises(SystemExit) as error:
+            verify_scan.main()
+    assert error.value.code == 1
+    assert json.loads(report.read_text())["failed_pages"]["page_control"] == [1]
+    assert not (tmp_path / "qa-1.json").exists()

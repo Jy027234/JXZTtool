@@ -1,12 +1,16 @@
 """Check generated expectations independently against persisted blocks, not baseline counts."""
 
 from pathlib import Path
+import argparse
 import json
 import re
 import sqlite3
 import sys
 from collections import defaultdict, Counter
-from scan_benchmark import kind, COUNT
+if __package__:
+    from .scan_benchmark import kind, COUNT
+else:
+    from scan_benchmark import kind, COUNT
 
 
 def ordered(s, keys):
@@ -21,6 +25,9 @@ def ordered(s, keys):
 
 def main():
     count = COUNT
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path(f"qa-{count}.json"))
+    args = parser.parse_args()
     key = f"regression:synthetic-{count}.pdf"
     baseline = (
         Path(__file__).resolve().parents[1]
@@ -121,7 +128,7 @@ def main():
                 ),
             )
     result = dict(counts=c, failed_pages=failures)
-    Path(f"qa-{count}.json").write_text(json.dumps(result, indent=2))
+    args.out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(c))
 
     # A completed parse alone does not satisfy the generated checkpoints.

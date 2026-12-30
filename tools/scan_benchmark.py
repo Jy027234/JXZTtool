@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import sys
-import pymupdf as pdf
 
 COUNT = 1235
 
@@ -23,6 +22,8 @@ def kind(n):
 
 
 def draw(n):
+    import pymupdf as pdf
+
     with pdf.open() as source:
         page = source.new_page(width=360, height=432)
 
@@ -104,6 +105,8 @@ def draw(n):
 
 
 def build(count):
+    import pymupdf as pdf
+
     path = Path("tmp/scan-benchmark") / f"synthetic-{count}.pdf"
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():

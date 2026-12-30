@@ -102,7 +102,7 @@ def extended_checks(private, fixture_root):
         ("generate", ["tools/scan_benchmark.py"]),
         ("synthetic_1235", ["tools/regression_baseline.py", "--fixture-root", str(bench),
                             "check", "--baseline", "var/regression/baseline.synthetic-rc2.json"]),
-        ("scan_checkpoints", ["tools/verify_scan.py"]),
+        ("scan_checkpoints", ["tools/verify_scan.py", "--out", str(private / "qa-1235.json")]),
     ]
     failures = []
     for name, args in commands:
