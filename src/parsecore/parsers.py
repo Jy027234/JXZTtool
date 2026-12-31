@@ -47,7 +47,7 @@ from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
-from .pdf_native_review import native_review_document, review_native_cells
+from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
 from .pdf_ocr_conflicts import mark_body_conflicts
 from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
@@ -71,7 +71,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-region-evidence-v10"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-native-script-v11"
 
 
 def _pdf_ocr_cache_identity(
@@ -1854,6 +1854,16 @@ class PdfTextParser(ParserAdapter):
                     line_id=f"p{page_number}:t{table_index}:r{row}c{col}:" + line["line_id"],
                 ))
 
+    def _preserve_native_script(self, document, page, text):
+        if not text or _ocr_fallback_reason_for_page(
+            text, min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
+            min_cid_char_ratio=self._ocr_bad_page_min_cid_char_ratio,
+        ) != "script_distribution_anomaly":
+            return False
+        return not any(_line_is_unusable(
+            row, min_cid_tokens=1, min_cid_char_ratio=0.0,
+        ) for row in _native_page_lines(page, table_bboxes=())) and corroborated_native_page(document, page, text)
+
     def _maybe_recover_page_with_ocr(
         self,
         page: Any,
@@ -2292,6 +2302,10 @@ class PdfTextParser(ParserAdapter):
                 min_cols=self._dual_table_min_cols,
                 layout_reading_order_enabled=effective_layout_reading_order_enabled,
                 ocr_page_text_fn=ocr_page_text_fn,
+                preserve_native_fn=(
+                    self._preserve_native_script
+                    if request_enable_ocr is not True and not self._ocr_image_regions_enabled else None
+                ),
                 ocr_table_fn=(
                     self._recover_pdf_table_cells
                     if effective_ocr_bad_pages_enabled and self._ocr_provider_settings.enabled
@@ -5349,6 +5363,7 @@ class _PageLayout:
     ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
     ocr_region_evidence: list[dict[str, Any]] = _dc_field(default_factory=list)
     unassigned_ocr_reviews: list[dict[str, Any]] = _dc_field(default_factory=list)
+    native_script_verified: bool = False
     ocr_lines: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_symbol_glyph_mappings: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_text_token_count: int = 0
@@ -5896,6 +5911,7 @@ def _extract_pdfplumber_layout(
         [Any, Sequence[tuple[float, float, float, float]], int, str | None],
         tuple[str | None, str | None, str | None, _OcrStageTimings],
     ] | None = None,
+    preserve_native_fn: Callable[[Any, Any, str | None], bool] | None = None,
     ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int], None] | None = None,
     ocr_cache: "PageOcrCache | None" = None,
     ocr_cache_fast_path: bool = True,
@@ -6145,7 +6161,12 @@ def _extract_pdfplumber_layout(
             native_text_token_count = _estimate_token_count(text_without_tables)
             final_text_token_count = native_text_token_count
 
-            if ocr_page_text_fn is not None:
+            native_script_verified = bool(
+                ocr_page_text_fn is not None and preserve_native_fn is not None
+                and not tables and not recovered_prose and column_count_hint == 1
+                and preserve_native_fn(native_review, page, text_without_tables)
+            )
+            if ocr_page_text_fn is not None and not native_script_verified:
                 # Check page-level OCR cache before running expensive OCR.
                 _cache_hit_text: str | None = None
                 _cache_hit_lines: list[dict[str, Any]] = []
@@ -6255,7 +6276,7 @@ def _extract_pdfplumber_layout(
                     ocr_lines, column_count_hint=column_count_hint,
                     page_width=page.width, page_height=page.height,
                 )
-            if recovered_prose and not ocr_lines and ocr_attempt_reason is None:
+            if (recovered_prose or native_script_verified) and not ocr_lines and ocr_attempt_reason is None:
                 body = _filter_page_excluding_bboxes(page, table_bboxes) if table_bboxes else page
                 extract = getattr(body, "extract_text_lines", None)
                 if callable(extract):
@@ -6322,6 +6343,7 @@ def _extract_pdfplumber_layout(
                     ocr_error_reason=ocr_error_reason,
                     ocr_region_failures=getattr(ocr_timings, "ocr_region_failures", []),
                     ocr_region_evidence=getattr(ocr_timings, "ocr_region_evidence", []),
+                    native_script_verified=native_script_verified,
                     ocr_lines=ocr_lines,
                     native_text_token_count=native_text_token_count,
                     final_text_token_count=final_text_token_count,
@@ -6411,6 +6433,8 @@ def _attach_page_layout_metadata(metadata: dict[str, Any], page_layout: _PageLay
         metadata["ocr_region_failures"] = page_layout.ocr_region_failures
     if getattr(page_layout, "ocr_region_evidence", None):
         metadata["ocr_region_evidence"] = page_layout.ocr_region_evidence
+    if getattr(page_layout, "native_script_verified", False):
+        metadata["native_script_verified"] = True
     if getattr(page_layout, "unassigned_ocr_reviews", None):
         metadata["unassigned_ocr_reviews"] = page_layout.unassigned_ocr_reviews
     if page_layout.ocr_attempt_reason is not None and page_layout.ocr_fallback_reason is None:

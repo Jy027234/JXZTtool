@@ -212,3 +212,66 @@ def review_native_cells(document, page, boxes, cells):
         _LOGGER.warning("Native table comparison skipped on page %s (%s)",
                         page.page_number, type(exc).__name__)
         return []
+
+
+def corroborated_native_page(document, page, text):
+    """Check the visible native glyphs before trusting a mixed-script body.
+
+    Use an independent reader and compare origins, not the readers' chosen
+    reading orders. Do not let a clipped, scanned or hidden layer opt out.
+    """
+    if document is None or not text or "(cid:" in text or "\ufffd" in text:
+        return False
+    try:
+        import pymupdf as pdf
+
+        source = document[page.page_number - 1]
+        if (source.rotation or source.first_widget or source.first_annot
+                or tuple(page.bbox[:2]) != (0, 0)
+                or abs(source.rect.width - page.width) > .01
+                or abs(source.rect.height - page.height) > .01
+                or any(i["width"] * i["height"] > .08 * page.width * page.height for i in page.images)):
+            return False
+        images = [pdf.Rect(bounds) for kind, bounds in source.get_bboxlog() if kind == "fill-image"]
+        if (len(images) > 32 or sum(r.get_area() for r in images) > .08 * source.rect.get_area()
+                or len(page.chars) > 10000):
+            return False
+        if any(t["type"] not in (0, 1) or t["opacity"] != 1 or t["color"] in ((1,), (1, 1, 1), 1)
+               for t in source.get_texttrace()):
+            return False
+        flags = (pdf.TEXTFLAGS_RAWDICT | pdf.TEXT_CLIP) & ~pdf.TEXT_PRESERVE_IMAGES
+        actual = _glyphs(source, flags)
+        painted = _glyphs(source, flags | pdf.TEXT_IGNORE_ACTUALTEXT)
+        if not painted or not actual or _identity(painted) != _identity(actual):
+            return False
+        # PDFMiner uses bottom-up coordinates, MuPDF uses top-down. Index
+        # individual characters to avoid matching repeated words by text.
+        origins = {}
+        for glyph in painted:
+            if glyph["text"].strip():
+                origins.setdefault(glyph["text"], []).append(glyph["origin"])
+        if Counter(_compact(text)) != Counter({k: len(v) for k, v in origins.items()}):
+            return False
+        for char in page.chars:
+            value = char["text"]
+            if not value.strip():
+                continue
+            if (not char["upright"] or len(value) != 1 or unicodedata.category(value).startswith("C")
+                    or char["x0"] < 0 or char["x1"] > page.width
+                    or char["top"] < 0 or char["bottom"] > page.height):
+                return False
+            if images:
+                center = pdf.Point((char["x0"] + char["x1"]) / 2, (char["top"] + char["bottom"]) / 2)
+                if any(center in r for r in images):
+                    return False
+            x, y = char["matrix"][-2:]
+            candidates = origins.get(value, [])
+            hits = [i for i, (left, top) in enumerate(candidates)
+                    if abs(left - x) <= .1 and abs(page.height - y - top) <= .1]
+            if len(hits) != 1:
+                return False
+            candidates.pop(hits[0])
+        return not any(origins.values())
+    except Exception as exc:
+        _LOGGER.debug("Native page comparison unavailable (%s)", type(exc).__name__)
+        return False
