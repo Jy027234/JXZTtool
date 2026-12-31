@@ -45,6 +45,7 @@ from .ocr_cache import (
 from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence
 from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
+from .pdf_region_review import review_displaced_regions
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import native_review_document, review_native_cells
 from .pdf_ocr_conflicts import mark_body_conflicts
@@ -70,7 +71,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2026-12-recognition-review-v9"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-region-evidence-v10"
 
 
 def _pdf_ocr_cache_identity(
@@ -2063,6 +2064,20 @@ class PdfTextParser(ParserAdapter):
         if displaced is None:
             timings.ocr_region_failures.clear()
         check_conflicts()
+        if displaced is not None and timings.ocr_region_failures:
+            timings.ocr_region_evidence, recovered = review_displaced_regions(
+                page, displaced[0], timings.ocr_region_failures, timings.ocr_lines,
+                table_bboxes, getattr(engine, "text_recognizer", None), self._ocr_confidence_threshold,
+            )
+            if recovered:
+                timings.ocr_lines = _merge_native_and_ocr_lines(
+                    native_lines=(), ocr_lines=[*timings.ocr_lines, *recovered], replaced=(),
+                )
+                text = _text_from_merged_lines(
+                    timings.ocr_lines, column_count_hint=column_count_hint,
+                    page_width=page_width, page_height=page_height,
+                )
+            timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
         return text, reason, None, timings
 
     def parse(self, request: ParseRequest) -> Sequence[Block]:
@@ -2417,6 +2432,8 @@ class PdfTextParser(ParserAdapter):
             located_lines = _ocr_lines_by_paragraph(
                 paragraphs, getattr(page_layout, "ocr_lines", ()) or ()
             )
+            if page_layout is not None:
+                _retain_unassigned_reviews(page_layout, located_lines)
             is_highlights_page = _is_highlights_page(paragraphs)
             paragraph_headings = [
                 _infer_pdf_structural_heading(paragraph)
@@ -2975,7 +2992,9 @@ def _should_merge_cross_page_blocks(previous: Block, current: Block) -> bool:
         return False
     if previous.doc_id != current.doc_id:
         return False
-    if current.metadata.get("ocr_region_failures") or current.metadata.get("ocr_error_reason"):
+    if (current.metadata.get("ocr_region_failures") or current.metadata.get("ocr_error_reason")
+            or current.metadata.get("ocr_region_evidence")
+            or current.metadata.get("unassigned_ocr_reviews")):
         # Keep page-specific OCR diagnostics on the page that raised them.
         return False
     previous_page = _block_page(previous)
@@ -5328,6 +5347,8 @@ class _PageLayout:
     ocr_rejection_reason: str | None = None
     ocr_error_reason: str | None = None
     ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
+    ocr_region_evidence: list[dict[str, Any]] = _dc_field(default_factory=list)
+    unassigned_ocr_reviews: list[dict[str, Any]] = _dc_field(default_factory=list)
     ocr_lines: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_symbol_glyph_mappings: list[dict[str, Any]] = _dc_field(default_factory=list)
     native_text_token_count: int = 0
@@ -5371,6 +5392,7 @@ class _OcrStageTimings:
     regions_enhanced: int = 0
     verified_native_lines: list[_PageTextLine] | None = None
     ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
+    ocr_region_evidence: list[dict[str, Any]] = _dc_field(default_factory=list)
 
 
 def _coerce_page_rotation(value: Any) -> int:
@@ -6299,6 +6321,7 @@ def _extract_pdfplumber_layout(
                     ocr_rejection_reason=ocr_rejection_reason,
                     ocr_error_reason=ocr_error_reason,
                     ocr_region_failures=getattr(ocr_timings, "ocr_region_failures", []),
+                    ocr_region_evidence=getattr(ocr_timings, "ocr_region_evidence", []),
                     ocr_lines=ocr_lines,
                     native_text_token_count=native_text_token_count,
                     final_text_token_count=final_text_token_count,
@@ -6386,6 +6409,10 @@ def _attach_page_layout_metadata(metadata: dict[str, Any], page_layout: _PageLay
         metadata["ocr_error_reason"] = page_layout.ocr_error_reason
     if getattr(page_layout, "ocr_region_failures", None):
         metadata["ocr_region_failures"] = page_layout.ocr_region_failures
+    if getattr(page_layout, "ocr_region_evidence", None):
+        metadata["ocr_region_evidence"] = page_layout.ocr_region_evidence
+    if getattr(page_layout, "unassigned_ocr_reviews", None):
+        metadata["unassigned_ocr_reviews"] = page_layout.unassigned_ocr_reviews
     if page_layout.ocr_attempt_reason is not None and page_layout.ocr_fallback_reason is None:
         metadata["ocr_rejected"] = True
     metadata["native_text_token_count"] = int(getattr(page_layout, "native_text_token_count", 0))
@@ -6469,6 +6496,31 @@ def _ocr_line_records_for_page(
         record["page_number"] = page_number
         records.append(record)
     return records
+
+
+def _retain_unassigned_reviews(layout, located_lines):
+    """Paragraph splitting or header removal must not lose a flagged source line."""
+    rows = getattr(layout, "ocr_lines", ()) or ()
+    evidence = getattr(layout, "ocr_region_evidence", ()) or ()
+    if not evidence and not any(row.get("review_reason") for row in rows):
+        return
+    assigned = {line.get("line_id") for group in located_lines for line in group}
+    missing = [row for row in rows if row.get("review_reason") and row.get("line_id") not in assigned]
+    if missing:
+        layout.unassigned_ocr_reviews = missing
+    if not evidence:
+        return
+    boxes = {tuple(line["bbox"]) for group in located_lines for line in group if line.get("bbox")}
+    retained = []
+    for item in evidence:
+        required = [item["bbox"]] if item["reason"] == "recovered_text" else item.get("line_bboxes", ())
+        if all(tuple(box) in boxes for box in required):
+            retained.append(item)
+        else:
+            layout.ocr_region_failures.append({
+                "bbox": item["bbox"], "reason": "unrecovered_text", "region_reason": "line_not_located",
+            })
+    layout.ocr_region_evidence = retained
 
 
 def _compact_ocr_locator_text(value: Any) -> str:

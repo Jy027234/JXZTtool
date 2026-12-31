@@ -732,6 +732,28 @@ def _cmd_save(args: argparse.Namespace) -> int:
     return 0
 
 
+def _drift_breakdown(baseline, candidate):
+    """Separate block composition from page coverage without changing budgets."""
+    old, new = baseline["block_counts"], candidate["block_counts"]
+    delta = {key: new[key] - old[key] for key in ("total", "paragraph", "table")
+             if key in old and key in new}
+    if len(delta) == 3:
+        delta["other"] = delta["total"] - delta["paragraph"] - delta["table"]
+    quality = candidate["quality"]
+    return {
+        "block_deltas": delta,
+        "content_blocks": quality.get("total_blocks"),
+        "start_pages": quality.get("page_count"),
+        "physical_pages": quality.get("source_pdf_page_count"),
+        "span_pages": quality.get("span_covered_page_count"),
+        "content_pages": quality.get("content_evidence_page_count"),
+        "missing_content_pages": quality.get("pages_without_content_evidence"),
+        "comparable_physical_counts": bool(
+            baseline["quality"].get("source_pdf_page_count") and quality.get("source_pdf_page_count")
+        ),
+    }
+
+
 def _check_drift(
     *,
     name: str,
@@ -1025,9 +1047,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     f"[check][ocr-sparse-cls] {fixture.name} "
                     + "; ".join(_format_ocr_page_signal(page) for page in sparse_pages)
                 )
-        failures.extend(
-            _check_drift(name=fixture.name, baseline=base, candidate=candidate, args=args)
-        )
+        differences = _check_drift(name=fixture.name, baseline=base, candidate=candidate, args=args)
+        if differences:
+            print("[check][drift] " + json.dumps(_drift_breakdown(base, candidate), sort_keys=True))
+            failures.extend(differences)
 
     if failures:
         print("[check] REGRESSION DETECTED:")

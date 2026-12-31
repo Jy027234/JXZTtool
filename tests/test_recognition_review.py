@@ -64,3 +64,46 @@ def test_review_is_pinned_itemized_and_audited(client):
               if e["parse_run_id"] == rid and e["event_type"] == "run_published")
     assert event["payload"]["review"]["review_decisions"] == accepted
     assert event["payload"]["validation_status"] == "needs_review"
+
+
+def test_page_level_conflicts_survive_paragraph_splitting_and_cross_page_merge():
+    from types import SimpleNamespace
+    from parsecore.parsers import _retain_unassigned_reviews
+
+    line = {"line_id": "p4:x", "page_number": 4, "text": "candidate", "bbox": [2, 3, 4, 5],
+            "review_reason": "ocr_unconfirmed_fragment"}
+    evidence = {"bbox": [2, 3, 4, 6], "reason": "verified_line_coverage", "line_bboxes": [line["bbox"]]}
+    layout = SimpleNamespace(ocr_lines=[line], ocr_region_evidence=[evidence], ocr_region_failures=[])
+    _retain_unassigned_reviews(layout, [[]])
+    assert not layout.ocr_region_evidence
+    assert layout.unassigned_ocr_reviews == [line]
+    meta = dict(page=4, unassigned_ocr_reviews=layout.unassigned_ocr_reviews,
+                ocr_region_failures=layout.ocr_region_failures)
+    blocks = [Block(k, "d", BlockType.PARAGRAPH, "fragment", meta) for k in ("a", "b")]
+    region, fragment = recognition_items(blocks)
+    assert region["region_reason"] == "line_not_located"
+    assert fragment["code"] == "ocr_unconfirmed_fragment"
+    assert "candidate" not in str(fragment)
+    joined = Block("j", "d", BlockType.PARAGRAPH, "combined", {"page": 3, "page_end": 4, "lines": [line]})
+    assert recognition_items([joined])[0]["page"] == 4
+
+
+def test_untrusted_region_text_is_never_a_review_reason():
+    meta = {"page": 1, "ocr_region_failures": [{"bbox": [1, 2, 3, 4], "region_reason": "image_overlap"},
+                                                {"bbox": [2, 3, 4, 5], "region_reason": "private"}]}
+    first, other = recognition_items([Block("b", "d", BlockType.PARAGRAPH, "fragment", meta)])
+    assert first["region_reason"] == "image_overlap"
+    assert "region_reason" not in other
+
+
+def test_legacy_drift_reports_other_blocks_separately_without_claiming_missing_pages():
+    from tools.regression_baseline import _drift_breakdown
+
+    base = {"quality": {"page_count": 3}, "block_counts": {"total": 8, "paragraph": 6, "table": 1}}
+    new = {"quality": {"page_count": 2, "source_pdf_page_count": 3, "span_covered_page_count": 3,
+                       "content_evidence_page_count": 3, "pages_without_content_evidence": []},
+           "block_counts": {"total": 10, "paragraph": 5, "table": 1}}
+    result = _drift_breakdown(base, new)
+    assert result["block_deltas"] == {"total": 2, "paragraph": -1, "table": 0, "other": 3}
+    assert result["start_pages"] == 2 and result["missing_content_pages"] == []
+    assert not result["comparable_physical_counts"]

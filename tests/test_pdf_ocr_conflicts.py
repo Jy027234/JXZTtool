@@ -98,3 +98,77 @@ def test_bounded_short_line_checks_keep_prior_reviews_on_failure():
     assert lines[0]["review_reason"] == "prior_review"
     assert "review_reason" not in lines[1]
     assert sum(l.get("review_reason") == "ocr_text_conflict" for l in lines) == 3
+
+
+def test_alternate_requires_support_in_both_tight_and_wide_views():
+    line = _line()
+    recognize = Mock(side_effect=[
+        ([("１２３４５", 0.90), (line["text"], 0.95)], 0),
+        ([("12345", 0.91), ("neighbor", 0.99)], 0),
+    ])
+    mark_body_conflicts(_page(), [line], recognize, 0.5)
+    assert line == _line(review_reason="ocr_numeric_conflict", review_candidate="１２３４５")
+    widths = [im.shape[1] for call in recognize.call_args_list for im in call.args[0]]
+    assert len(set(widths)) == 4
+
+
+@pytest.mark.parametrize("confirmation", [
+    [("other", 0.99)] * 2,
+    [("altered", 0.93)] * 2,
+    [("altered", 0.99), ("competing", 0.99)],
+    [("altered", 0.99)],
+    RuntimeError("recognizer unavailable"),
+])
+def test_wide_views_cannot_override_threshold_ties_or_failure(confirmation):
+    line = _line()
+    recognize = Mock(side_effect=[
+        ([("altered", 0.99), ("competing", 0.98)], 0),
+        confirmation if isinstance(confirmation, Exception) else (confirmation, 0),
+    ])
+    mark_body_conflicts(_page(), [line], recognize, 0.95)
+    assert line == _line()
+    assert recognize.call_count == 2
+
+
+def _white_page():
+    page = _page()
+    page.to_image.return_value.original = Image.new("RGB", (800, 800), "white")
+    return page
+
+
+@pytest.mark.parametrize("empty_score", [0.0, 1e-6])
+def test_sparse_fragment_has_distinct_review_only_after_four_empty_reads(empty_score):
+    line = _line(text="ABC", confidence=0.78)
+    recognize = Mock(return_value=([("", empty_score)] * 2, 0))
+    mark_body_conflicts(_white_page(), [line], recognize, 0.5)
+    assert line == _line(text="ABC", confidence=0.78, review_reason="ocr_unconfirmed_fragment")
+    assert recognize.call_count == 2
+
+
+@pytest.mark.parametrize("confirmation", [
+    [("", 0.0), ("?", 0.1)],
+    [("", 0.0), ("ABC", 0.95)],
+    [("", 0.0), ("", float("nan"))],
+    [("", 0.0)],
+    [("", 0.9)] * 2,
+])
+def test_fragment_needs_four_valid_empty_reads(confirmation):
+    line = _line(text="A", confidence=0.65)
+    recognize = Mock(side_effect=[([("", 0.0)] * 2, 0), (confirmation, 0)])
+    mark_body_conflicts(_white_page(), [line], recognize, 0.5)
+    assert line == _line(text="A", confidence=0.65)
+
+
+def test_skip_inked_fragments_and_retain_priority_and_per_page_limit():
+    line = _line(text="ABC", confidence=0.75)
+    recognize = Mock(return_value=([("", 0.0)] * 2, 0))
+    mark_body_conflicts(_page(), [line], recognize, 0.5)
+    assert line == _line(text="ABC", confidence=0.75)
+    recognize.assert_called_once()
+    recognize.reset_mock()
+    page = _white_page()
+    lines = [line.copy() for _ in range(6)] + [_line(), _line(text="A", confidence=0.92)]
+    mark_body_conflicts(page, lines, recognize, 0.5)
+    page.to_image.assert_called_once()
+    assert recognize.call_count == 7
+    assert [i for i, item in enumerate(lines) if item.get("review_reason")] == [0, 1, 2]

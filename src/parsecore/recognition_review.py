@@ -1,9 +1,14 @@
 """Itemized recognition exceptions. Readings stay on the original preview blocks."""
 
 from collections.abc import Mapping
+from itertools import chain
 from typing import Any
 
 from .garble import _CID_TOKEN_RE
+
+
+_REGION_REASONS = ("image_overlap", "uncovered_ink", "line_not_confirmed", "masked_table", "unverified_region", "line_not_located")
+_LINE_REASONS = ("ocr_numeric_conflict", "ocr_text_conflict", "native_ocr_conflict", "ocr_unconfirmed_fragment")
 
 
 def recognition_items(blocks):
@@ -14,15 +19,21 @@ def recognition_items(blocks):
         page = meta.get("page", 1)
 
         def add(code, evidence, *, page_level=False):
-            item = {"code": code, "page": page, "block_id": block.block_id}
-            if not page_level and "table_index" in meta:
+            # A merged paragraph may start on a different physical page.
+            source_page = evidence.get("page_number") if evidence.get("line_id") else None
+            if type(source_page) is not int or source_page < 1:
+                source_page = page
+            item = {"code": code, "page": source_page, "block_id": block.block_id}
+            if page_level and evidence.get("region_reason") in _REGION_REASONS:
+                item["region_reason"] = evidence["region_reason"]
+            if not page_level and "table_index" in meta and code not in _LINE_REASONS:
                 item["table_index"] = meta["table_index"]
             for key in ("row_index", "col_index", "source_row_index", "line_id", "bbox"):
                 if evidence.get(key) is not None:
                     item[key] = evidence[key]
             # Page diagnostics repeat on each block. A line can span two paragraphs.
             if page_level or item.get("line_id"):
-                key = (page, str(code), str(item.get("line_id")), str(item.get("bbox", ())))
+                key = (source_page, str(code), str(item.get("line_id")), str(item.get("bbox", ())))
                 if key in seen:
                     return
                 seen.add(key)
@@ -42,12 +53,12 @@ def recognition_items(blocks):
                     add(code, note)
             for note in meta.get("ocr_unresolved_cells") or ():
                 add("ocr_unresolved_cell", note if isinstance(note, Mapping) else {})
-        for line in meta.get("lines") or ():
+        for line in chain(meta.get("lines") or (), meta.get("unassigned_ocr_reviews") or ()):
             if not isinstance(line, Mapping):
                 continue
             if line.get("review_reason"):
                 code = line["review_reason"]
-                add(code if code in ("ocr_numeric_conflict", "ocr_text_conflict", "native_ocr_conflict") else "line_conflict", line)
+                add(code if code in _LINE_REASONS else "line_conflict", line)
             if block.type == "table" and line.get("context_candidate") is not None:
                 add("ocr_context_conflict", line)
     return items

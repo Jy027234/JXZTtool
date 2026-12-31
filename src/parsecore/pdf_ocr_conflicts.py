@@ -23,9 +23,11 @@ def _targets(lines):
             continue
         numeric = _is_numeric_heavy(text)
         short = len(text) < _VERY_SHORT_LEN
-        # Short fragments include many isolated glyphs. Reserve the second
-        # pass for weak ones, prioritizing longer digit-heavy fields.
-        if (not numeric and not short) or (short and score >= 0.70):
+        # Retain the original priority and cap. Use spare slots for isolated
+        # glyphs that can be hallucinated over nearly empty regions.
+        if not numeric and not short:
+            continue
+        if short and score >= (0.80 if len(text) <= 3 else 0.70):
             continue
         box = line.get("bbox")
         if not isinstance(box, (tuple, list)) or len(box) != 4:
@@ -36,6 +38,31 @@ def _targets(lines):
     return sorted(jobs, key=lambda item: item[0])[:4]
 
 
+def _read_pair(recognize, crops, threshold):
+    """Keep literal empty results distinct from weak or invalid readings."""
+    import numpy as np
+
+    if crops[0].size == crops[1].size:
+        return None
+    # Other lines in this batch can change recognizer padding and results.
+    try:
+        (first, second), _ = recognize([np.asarray(im) for im in crops])
+        readings = {}
+        for value, score in (first, second):
+            if not isinstance(value, str) or not math.isfinite(score) or not 0 <= score <= 1:
+                return None
+            # RapidOCR can give an empty decode a tiny positive score.
+            if value == "" and score < 0.01:
+                readings[""] = ""
+            elif score >= max(0.80, threshold) and _compact(value):
+                readings.setdefault(_compact(value), value.strip())
+            else:
+                readings[None] = None
+        return readings
+    except Exception:
+        return None
+
+
 def mark_body_conflicts(page, lines, recognize, threshold):
     """Keep first-pass values. A repeated alternate is a review hint only."""
     if any("_scan_grid" in line or "row_index" in line for line in lines):
@@ -43,7 +70,6 @@ def mark_body_conflicts(page, lines, recognize, threshold):
     jobs = _targets(lines)
     if not jobs:
         return
-    import numpy as np
 
     # Bound the extra render, including the complete media box used by
     # pdfplumber for cropped pages. Skip nonstandard page coordinates.
@@ -65,33 +91,49 @@ def mark_body_conflicts(page, lines, recognize, threshold):
         w, h = (right - left) * sx, (bottom - top) * sy
         if not (8 <= h <= 256 and 4 <= w <= min(2048, 40 * h)):
             continue
-        crops = []
-        for pad in (0, (bottom - top) * 0.08):
-            box = (
+
+        def crop(fraction):
+            pad = (bottom - top) * fraction
+            return raster.crop((
                 max(0, math.floor((left - pad) * sx)),
                 max(0, math.floor((top - pad) * sy)),
                 min(raster.width, math.ceil((right + pad) * sx)),
                 min(raster.height, math.ceil((bottom + pad) * sy)),
-            )
-            crops.append(np.asarray(raster.crop(box)))
-        if crops[0].shape == crops[1].shape:
+            ))
+
+        tight = [crop(0), crop(0.08)]
+        readings = _read_pair(recognize, tight, threshold)
+        if not readings:
             continue
-        # Batch only the two views of this line. Other line widths change
-        # recognizer padding and may change the result.
-        try:
-            ((first, a), (second, b)), _ = recognize(crops)
-            if not all(math.isfinite(c) and c >= max(0.80, threshold) for c in (a, b)):
+        empty = len(text) <= 3 and readings == {"": ""}
+        alternatives = readings.keys() - {text, "", None}
+        if empty:
+            # Missing ink can also indicate a displaced box or a faint scan.
+            # This is a location/recognition check, never a replacement value.
+            ink = sum(tight[0].convert("L").histogram()[:180])
+            if ink > tight[0].width * tight[0].height * 0.05:
                 continue
-        except Exception:
+        elif not alternatives:
             continue
-        if not isinstance(first, str) or not isinstance(second, str):
+        if len(readings) > 1 or empty:
+            # Require corroboration from a tight view. Wider crops alone can
+            # introduce adjacent glyphs. Never pick between tied alternatives.
+            wide = [crop(0.16), crop(0.25)]
+            if wide[0].size == tight[1].size:
+                continue
+            confirmation = _read_pair(recognize, wide, threshold)
+            if not confirmation:
+                continue
+            if empty and confirmation == readings:
+                line["review_reason"] = "ocr_unconfirmed_fragment"
+                continue
+            alternatives &= confirmation.keys()
+        if len(alternatives) != 1:
             continue
-        other = _compact(first)
-        if not other or other == text or other != _compact(second):
-            continue
+        other = alternatives.pop()
         digits = "".join(c for c in text if c.isdigit())
         alternate = "".join(c for c in other if c.isdigit())
         line["review_reason"] = (
             "ocr_numeric_conflict" if digits != alternate else "ocr_text_conflict"
         )
-        line["review_candidate"] = first.strip()
+        line["review_candidate"] = readings[other]
