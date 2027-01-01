@@ -29,15 +29,20 @@ class _View:
         x, y, r, b = self.pixels(box)
         return self.rgb[y:b, x:r]
 
+    def outside(self, box, regions):
+        x, y, r, b = self.pixels(box)
+        left = self.ink[y:b, x:r].copy()
+        for region in regions:
+            x0, y0, x1, y1 = self.pixels(region)
+            left[max(0, y0-y):y1-y, max(0, x0-x):x1-x] = False
+        return left
+
     def residual(self, box, lines, edges):
         """Subtract only corroborated text and continuous native ruling strokes."""
         x, y, r, b = self.pixels(box)
-        left = self.ink[y:b, x:r].copy()
-        if not left.any():
+        if not self.ink[y:b, x:r].any():
             return None
-        for row in lines:
-            x0, y0, x1, y1 = self.pixels(row)
-            left[max(0, y0-y):y1-y, max(0, x0-x):x1-x] = False
+        left = self.outside(box, lines)
         if not left.any():
             return []
         matched = []
@@ -56,6 +61,39 @@ class _View:
                         left[j-y, max(0, x0-x):x1-x] = False
                         matched.append(edge)
         return None if left.any() else list(dict.fromkeys(matched))
+
+
+def _image_review(views, failure, pictures, nearby, verified, disagreement):
+    """Triage only. Even the smallest uncovered mark stays in the review area."""
+    import numpy as np
+
+    box = failure["bbox"]
+    rows = [row["bbox"] for row in nearby]
+    outside_image = uncovered = False
+    bounds = []
+    for view in views:
+        # Distinguish ink *outside all rows* from ink inside an unconfirmed
+        # row. Neither image geometry nor unverified rows can clear a failure.
+        if view.outside(box, rows).any():
+            uncovered = True
+            outside_image |= bool(view.outside(box, rows + pictures).any())
+        ink = view.outside(box, verified)
+        if ink.any():
+            x, y, _, _ = view.pixels(box)
+            xs = np.flatnonzero(ink.any(axis=0))
+            ys = np.flatnonzero(ink.any(axis=1))
+            bounds.append(((x + int(xs[0])) / view.sx, (y + int(ys[0])) / view.sy,
+                           (x + int(xs[-1]) + 1) / view.sx, (y + int(ys[-1]) + 1) / view.sy))
+    if bounds:
+        failure["review_bbox"] = [
+            max(box[0], min(b[0] for b in bounds)), max(box[1], min(b[1] for b in bounds)),
+            min(box[2], max(b[2] for b in bounds)), min(box[3], max(b[3] for b in bounds)),
+        ]
+    failure["image_detail"] = (
+        "outside_image_ink" if outside_image else "image_without_line" if not nearby
+        else "image_uncovered_ink" if uncovered else "image_line_conflict" if disagreement
+        else "image_line_unconfirmed"
+    )
 
 
 def _reading(recognize, crop, threshold):
@@ -129,9 +167,12 @@ def review_displaced_regions(page, rendered, failures, lines, tables, recognize,
             failure["region_reason"] = "masked_table"
             pending.append(failure)
             continue
-        image = any(_overlaps(box, picture) for picture in pictures)
+        image = [picture for picture in pictures if _overlaps(box, picture)]
         nearby = [row for row in lines if _overlaps(box, row["bbox"])]
         verified = []
+        disagreement = any(row.get("review_reason") in (
+            "ocr_text_conflict", "ocr_numeric_conflict", "native_ocr_conflict",
+        ) for row in nearby)
         for row in nearby:
             if (row.get("source_kind") != "pdf_ocr_fallback" or row.get("review_reason")
                     or not max(threshold, .8) <= (row.get("confidence") or 0) <= 1):
@@ -142,6 +183,8 @@ def review_displaced_regions(page, rendered, failures, lines, tables, recognize,
             result = confirmed.get(key)
             if result and "".join(result[0].split()) == "".join(row["text"].split()):
                 verified.append(key)
+            elif result:
+                disagreement = True
 
         rules = [edge for edge in edges if _overlaps(box, edge)] if not image else []
         coverage = [view.residual(box, verified, rules) for view in views]
@@ -165,6 +208,8 @@ def review_displaced_regions(page, rendered, failures, lines, tables, recognize,
                                      confidence=result[1]))
                 continue
 
+        if image:
+            _image_review(views, failure, image, nearby, verified, disagreement)
         failure["region_reason"] = (
             "image_overlap" if image else "line_not_confirmed" if len(verified) < len(nearby)
             else "uncovered_ink"

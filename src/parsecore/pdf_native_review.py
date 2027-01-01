@@ -214,7 +214,7 @@ def review_native_cells(document, page, boxes, cells):
         return []
 
 
-def corroborated_native_page(document, page, text):
+def corroborated_native_page(document, page, text, *, separate_images=False):
     """Check the visible native glyphs before trusting a mixed-script body.
 
     Use an independent reader and compare origins, not the readers' chosen
@@ -226,16 +226,27 @@ def corroborated_native_page(document, page, text):
         import pymupdf as pdf
 
         source = document[page.page_number - 1]
+        area_limit = (.65 if separate_images else .08) * source.rect.get_area()
         if (source.rotation or source.first_widget or source.first_annot
                 or tuple(page.bbox[:2]) != (0, 0)
                 or abs(source.rect.width - page.width) > .01
                 or abs(source.rect.height - page.height) > .01
-                or any(i["width"] * i["height"] > .08 * page.width * page.height for i in page.images)):
+                or any(i["width"] * i["height"] > area_limit for i in page.images)):
             return False
         images = [pdf.Rect(bounds) for kind, bounds in source.get_bboxlog() if kind == "fill-image"]
-        if (len(images) > 32 or sum(r.get_area() for r in images) > .08 * source.rect.get_area()
+        if (len(images) > 32 or sum(r.get_area() for r in images) > area_limit
                 or len(page.chars) > 10000):
             return False
+        if separate_images:
+            # Only use this mode while retaining the OCR of each insert.
+            boxes = [pdf.Rect(i["x0"], i["top"], i["x1"], i["bottom"]) for i in page.images]
+            if not boxes or len(boxes) != len(images):
+                return False
+            for image in images:
+                hits = [b for b in boxes if max(abs(x - y) for x, y in zip(b, image)) <= .1]
+                if len(hits) != 1:
+                    return False
+                boxes.remove(hits[0])
         if any(t["type"] not in (0, 1) or t["opacity"] != 1 or t["color"] in ((1,), (1, 1, 1), 1)
                for t in source.get_texttrace()):
             return False

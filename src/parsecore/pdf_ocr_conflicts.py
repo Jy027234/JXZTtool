@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import unicodedata
 
@@ -61,6 +62,63 @@ def _read_pair(recognize, crops, threshold):
         return readings
     except Exception:
         return None
+
+
+def _fragment_patch(page, raster, box):
+    """Compare complete, same-position RGB patches, including the surrounding margin."""
+    # Round outwards on a fixed point grid to allow small detector jitter.
+    # Nothing is resized, binarized, masked, or compared approximately.
+    left, top, right, bottom = box
+    sx, sy = raster.width / page.width, raster.height / page.height
+    bounds = (
+        math.floor(left / 8) * 8, math.floor(top / 8) * 8,
+        math.ceil(right / 8) * 8, math.ceil(bottom / 8) * 8,
+    )
+    pixels = (
+        math.floor(bounds[0] * sx), math.floor(bounds[1] * sy),
+        min(raster.width, math.ceil(bounds[2] * sx)),
+        min(raster.height, math.ceil(bounds[3] * sy)),
+    )
+    patch = raster.crop(pixels)
+    if patch.convert("L").getextrema()[0] < 180:
+        return None
+    images = []
+    for image in getattr(page, "images", ()):
+        x0, y0, x1, y1 = (image[k] for k in ("x0", "top", "x1", "bottom"))
+        if max(left, x0) < min(right, x1) and max(top, y0) < min(bottom, y1):
+            images.append((x0, y0, x1, y1))
+    if not images:
+        return None
+    layout = (page.width, page.height, raster.size, pixels, sorted(images))
+    check = hashlib.sha256(repr(layout).encode("ascii"))
+    check.update(patch.tobytes())
+    return check.hexdigest()
+
+
+def group_fragment_evidence(layouts):
+    """Rebuild document-local review groups after loading fresh or cached OCR."""
+    groups = {}
+    for layout in layouts:
+        for line in layout.ocr_lines:
+            key = line.pop("_fragment_patch", None)
+            if line.get("review_reason") != "ocr_unconfirmed_fragment":
+                continue
+            if line.get("fragment_evidence") == "ink_present":
+                continue
+            line["fragment_evidence"] = "unresolved"
+            if isinstance(key, str) and len(key) == 64:
+                groups.setdefault(key, []).append((layout.page_number, line))
+    index = 0
+    for group in groups.values():
+        pages = len({number for number, _ in group})
+        if pages < 3:
+            continue
+        index += 1
+        for _, line in group:
+            # Repetition is not proof of a watermark. Every original reading
+            # and every decision remains independently required.
+            line.update(fragment_evidence="repeated_image_patch",
+                        fragment_group=index, fragment_pages=pages)
 
 
 def mark_body_conflicts(page, lines, recognize, threshold):
@@ -126,6 +184,17 @@ def mark_body_conflicts(page, lines, recognize, threshold):
                 continue
             if empty and confirmation == readings:
                 line["review_reason"] = "ocr_unconfirmed_fragment"
+                low, high = tight[0].convert("L").getextrema()
+                if ink:
+                    line["fragment_evidence"] = "ink_present"
+                elif low != high:
+                    try:
+                        key = _fragment_patch(page, raster, line["bbox"])
+                    except Exception:
+                        # Incomplete image metadata must not lose the review.
+                        key = None
+                    if key:
+                        line["_fragment_patch"] = key
                 continue
             alternatives &= confirmation.keys()
         if len(alternatives) != 1:

@@ -48,7 +48,8 @@ from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
-from .pdf_ocr_conflicts import mark_body_conflicts
+from .pdf_missing_lines import find_missing_lines
+from .pdf_ocr_conflicts import group_fragment_evidence, mark_body_conflicts
 from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
 from .pdf_page_order import figure_text_breaks as _find_figure_text_breaks
@@ -71,7 +72,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-native-script-v11"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-image-body-v12"
 
 
 def _pdf_ocr_cache_identity(
@@ -1854,15 +1855,25 @@ class PdfTextParser(ParserAdapter):
                     line_id=f"p{page_number}:t{table_index}:r{row}c{col}:" + line["line_id"],
                 ))
 
-    def _preserve_native_script(self, document, page, text):
+    def _preserve_native_script(self, document, page, text, table_bboxes=(), *, separate_images=False):
         if not text or _ocr_fallback_reason_for_page(
             text, min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
             min_cid_char_ratio=self._ocr_bad_page_min_cid_char_ratio,
         ) != "script_distribution_anomaly":
             return False
-        return not any(_line_is_unusable(
-            row, min_cid_tokens=1, min_cid_char_ratio=0.0,
-        ) for row in _native_page_lines(page, table_bboxes=())) and corroborated_native_page(document, page, text)
+        if any(_line_is_unusable(row, min_cid_tokens=1, min_cid_char_ratio=0.0)
+               for row in _native_page_lines(page, table_bboxes=table_bboxes)):
+            return False
+        if table_bboxes:
+            # Validate all glyphs including the grid, but retain only the body.
+            # Table cells still go through their own checks.
+            try:
+                if text != _extract_text_excluding_bboxes(page, table_bboxes):
+                    return False
+                text = page.extract_text()
+            except Exception:
+                return False
+        return corroborated_native_page(document, page, text, separate_images=separate_images)
 
     def _maybe_recover_page_with_ocr(
         self,
@@ -2028,7 +2039,8 @@ class PdfTextParser(ParserAdapter):
             confidence_threshold=self._ocr_confidence_threshold,
             column_count_hint=column_count_hint,
             merge_line_gap_ratio=self._ocr_merge_line_gap_ratio,
-            **({"rendered": displaced[0]} if displaced is not None else {}),
+            **({"rendered": displaced[0]} if displaced is not None else
+               {"check_line_gaps": True} if reason == "cid_dense" else {}),
         )
         # Retain work already spent on empty regions before the full-page retry.
         timings.render_elapsed_s += extract_timings.render_elapsed_s
@@ -2072,7 +2084,7 @@ class PdfTextParser(ParserAdapter):
         if not text:
             return None, reason, ocr_error_reason or "empty_ocr_text", timings
         if displaced is None:
-            timings.ocr_region_failures.clear()
+            timings.ocr_region_failures = list(getattr(extract_timings, "ocr_region_failures", ()))
         check_conflicts()
         if displaced is not None and timings.ocr_region_failures:
             timings.ocr_region_evidence, recovered = review_displaced_regions(
@@ -2087,6 +2099,16 @@ class PdfTextParser(ParserAdapter):
                     timings.ocr_lines, column_count_hint=column_count_hint,
                     page_width=page_width, page_height=page_height,
                 )
+            timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
+        if displaced is not None:
+            # Inspect the final gaps after region recovery. A whole line may
+            # be absent even when every damaged native box has an OCR hit.
+            missed = find_missing_lines(
+                page, displaced[0], timings.ocr_lines,
+                getattr(engine, "text_recognizer", None), self._ocr_confidence_threshold,
+                table_bboxes=table_bboxes,
+            )
+            timings.ocr_region_failures.extend(missed)
             timings.total_elapsed_s = round(time.monotonic() - attempt_started, 6)
         return text, reason, None, timings
 
@@ -5911,7 +5933,7 @@ def _extract_pdfplumber_layout(
         [Any, Sequence[tuple[float, float, float, float]], int, str | None],
         tuple[str | None, str | None, str | None, _OcrStageTimings],
     ] | None = None,
-    preserve_native_fn: Callable[[Any, Any, str | None], bool] | None = None,
+    preserve_native_fn: Callable[..., bool] | None = None,
     ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int], None] | None = None,
     ocr_cache: "PageOcrCache | None" = None,
     ocr_cache_fast_path: bool = True,
@@ -6161,10 +6183,11 @@ def _extract_pdfplumber_layout(
             native_text_token_count = _estimate_token_count(text_without_tables)
             final_text_token_count = native_text_token_count
 
+            check_native = (ocr_page_text_fn is not None and preserve_native_fn is not None
+                            and not recovered_prose and column_count_hint == 1)
+            native_body = text_without_tables
             native_script_verified = bool(
-                ocr_page_text_fn is not None and preserve_native_fn is not None
-                and not tables and not recovered_prose and column_count_hint == 1
-                and preserve_native_fn(native_review, page, text_without_tables)
+                check_native and preserve_native_fn(native_review, page, native_body, table_bboxes)
             )
             if ocr_page_text_fn is not None and not native_script_verified:
                 # Check page-level OCR cache before running expensive OCR.
@@ -6269,6 +6292,18 @@ def _extract_pdfplumber_layout(
                                 page_width=page.width, page_height=page.height,
                             )
 
+            # Reconcile after cache reads as well. The cache stores the OCR
+            # result, never a mixture tied to this native extractor.
+            if (check_native and not tables and ocr_lines and not native_symbol_mappings
+                    and ocr_acceptance_reason in ("cache_hit", "fallback_applied")
+                    and not getattr(ocr_timings, "ocr_region_failures", None) and getattr(page, "images", ())
+                    and preserve_native_fn(native_review, page, native_body, separate_images=True)):
+                mixed = _separate_illustration_lines(page, native_body, ocr_lines)
+                if mixed:
+                    ocr_lines = _ocr_line_records_for_page(mixed, page_number=index, page=page)
+                    text_without_tables = _text_from_merged_lines(ocr_lines)
+                    native_script_verified = True
+                    ocr_acceptance_reason = "regions_enhanced"
             if recovered_prose and ocr_fallback_reason and reconcile_prose(
                 recovered_prose, ocr_lines, ocr_timings.ocr_region_failures,
             ):
@@ -6397,6 +6432,7 @@ def _extract_pdfplumber_layout(
                     "\n".join(line["text"] for line in group) for group in groups
                 )
     _filter_repeated_pdf_figure_regions(layouts)
+    group_fragment_evidence(layouts)
     return layouts
 
 
@@ -6898,6 +6934,7 @@ def _extract_ocr_text_from_page(
     column_count_hint: int,
     merge_line_gap_ratio: float,
     rendered: Any = None,
+    check_line_gaps: bool = False,
 ) -> tuple[str | None, str | None, _OcrStageTimings]:
     timings = _OcrStageTimings()
     try:
@@ -6957,6 +6994,11 @@ def _extract_ocr_text_from_page(
         return None, error, timings
     if not paragraphs:
         return None, "empty_ocr_text", timings
+    if check_line_gaps and isinstance(engine, RapidOcrEngineAdapter):
+        timings.ocr_region_failures.extend(find_missing_lines(
+            page, rendered, timings.ocr_lines, getattr(engine, "text_recognizer", None), confidence_threshold,
+            table_bboxes=table_bboxes,
+        ))
     if scan and timings.ocr_lines:
         # Cache the raster evidence in PDF coordinates with the page records.
         if grid:
@@ -7611,6 +7653,43 @@ def _is_pdf_page_date_marker(value: str) -> bool:
         and all(1 <= len(group) <= 2 for group in groups)
         and re.fullmatch(r"[\s\d/.-]+", numeric_suffix) is not None
     )
+
+
+def _separate_illustration_lines(page, body, lines):
+    """Keep complete picture readings and replace only duplicate body OCR."""
+    if any(row.get("_scan_grid") or row.get("_scan_page") for row in lines):
+        return None
+    try:
+        native = [
+            {"text": row["text"], "source_kind": "pdf_native_text", "line_id": f"native-l{i}",
+             "bbox": (row["x0"], row["top"], row["x1"], row["bottom"])}
+            for i, row in enumerate(page.extract_text_lines(return_chars=False), 1)
+        ]
+        images = [_image_bbox(image) for image in page.images]
+        if not all(images) or "".join(body.split()) != "".join(
+            "".join(row["text"].split()) for row in native
+        ):
+            return None
+        if any(_boxes_overlap(row["bbox"], box) for row in native for box in images):
+            return None
+        pictures = []
+        for row in lines:
+            box = row.get("bbox")
+            if not box:
+                return None
+            on_body = any(_boxes_overlap(box, line["bbox"]) for line in native)
+            if any(_boxes_overlap(box, image) for image in images):
+                if on_body or not any(_ocr_center_in_box(box, image) for image in images):
+                    return None
+                pictures.append(dict(row, source_kind="pdf_ocr_image_region"))
+            elif (row.get("review_reason")
+                  or not any(_ocr_center_in_box(box, line["bbox"]) for line in native)):
+                return None
+        if pictures:
+            return sorted(native + pictures, key=lambda r: (r["bbox"][1], r["bbox"][0]))
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError):
+        return None
+    return None
 
 
 def _merge_native_and_ocr_lines(

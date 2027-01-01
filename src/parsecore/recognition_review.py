@@ -1,5 +1,6 @@
 """Itemized recognition exceptions. Readings stay on the original preview blocks."""
 
+import math
 from collections.abc import Mapping
 from itertools import chain
 from typing import Any
@@ -7,8 +8,28 @@ from typing import Any
 from .garble import _CID_TOKEN_RE
 
 
-_REGION_REASONS = ("image_overlap", "uncovered_ink", "line_not_confirmed", "masked_table", "unverified_region", "line_not_located")
+_REGION_REASONS = ("image_overlap", "uncovered_ink", "line_not_confirmed", "masked_table", "unverified_region", "line_not_located", "missed_ocr_line")
+_IMAGE_DETAILS = ("image_without_line", "image_uncovered_ink", "outside_image_ink",
+                  "image_line_conflict", "image_line_unconfirmed")
 _LINE_REASONS = ("ocr_numeric_conflict", "ocr_text_conflict", "native_ocr_conflict", "ocr_unconfirmed_fragment")
+
+
+def _review_hints(item, evidence):
+    if item.get("region_reason") == "image_overlap" and evidence.get("image_detail") in _IMAGE_DETAILS:
+        item["image_detail"] = evidence["image_detail"]
+        focus, box = evidence.get("review_bbox"), evidence.get("bbox")
+        if (all(isinstance(b, (list, tuple)) and len(b) == 4 and all(
+                type(x) in (int, float) and math.isfinite(x) for x in b) for b in (focus, box))
+                and all(box[i] <= focus[i] < focus[i+2] <= box[i+2] for i in (0, 1))):
+            item["review_bbox"] = list(focus)
+    if item["code"] == "ocr_unconfirmed_fragment":
+        kind = evidence.get("fragment_evidence")
+        if kind in ("ink_present", "unresolved"):
+            item["fragment_evidence"] = kind
+        elif kind == "repeated_image_patch":
+            group, pages = evidence.get("fragment_group"), evidence.get("fragment_pages")
+            if type(group) is int and group >= 1 and type(pages) is int and pages >= 3:
+                item.update(fragment_evidence=kind, fragment_group=group, fragment_pages=pages)
 
 
 def recognition_items(blocks):
@@ -37,6 +58,7 @@ def recognition_items(blocks):
                 if key in seen:
                     return
                 seen.add(key)
+            _review_hints(item, evidence)
             items.append(item)
 
         if meta.get("ocr_error_reason"):

@@ -107,3 +107,19 @@ def test_legacy_drift_reports_other_blocks_separately_without_claiming_missing_p
     assert result["block_deltas"] == {"total": 2, "paragraph": -1, "table": 0, "other": 3}
     assert result["start_pages"] == 2 and result["missing_content_pages"] == []
     assert not result["comparable_physical_counts"]
+
+
+def test_image_focus_is_bounded_and_cannot_disclose_candidates_or_replace_source_box():
+    box = [10, 10, 100, 100]
+    failure = dict(bbox=box, region_reason="image_overlap", image_detail="image_uncovered_ink",
+                   review_bbox=[11, 12, 40, 30], candidate="private")
+    def items(**changes):
+        return recognition_items([Block("a", "d", BlockType.PARAGRAPH, "test", {
+            "page": 2, "ocr_region_failures": [dict(failure, **changes)],
+        })])[0]
+    item = items()
+    assert item["review_bbox"] == failure["review_bbox"] and item["bbox"] == box
+    assert item["image_detail"] == "image_uncovered_ink" and "private" not in str(item)
+    assert "review_bbox" not in items(review_bbox=[1, 2, 200, 300])
+    assert "image_detail" not in items(image_detail="private")
+    assert "review_bbox" not in items(region_reason="missed_ocr_line")
