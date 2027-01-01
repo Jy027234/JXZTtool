@@ -6,6 +6,7 @@ import hashlib
 import math
 import unicodedata
 
+from .pdf_background_review import background_evidence
 from .quality import _VERY_SHORT_LEN, _is_numeric_heavy
 
 
@@ -101,24 +102,34 @@ def group_fragment_evidence(layouts):
     for layout in layouts:
         for line in layout.ocr_lines:
             key = line.pop("_fragment_patch", None)
+            angle = line.pop("_background_angle", None)
             if line.get("review_reason") != "ocr_unconfirmed_fragment":
                 continue
             if line.get("fragment_evidence") == "ink_present":
                 continue
             line["fragment_evidence"] = "unresolved"
             if isinstance(key, str) and len(key) == 64:
-                groups.setdefault(key, []).append((layout.page_number, line))
+                groups.setdefault(key, []).append((layout.page_number, line, angle))
     index = 0
     for group in groups.values():
-        pages = len({number for number, _ in group})
+        pages = len({number for number, _, _ in group})
         if pages < 3:
             continue
         index += 1
-        for _, line in group:
+        by_angle = {}
+        for number, line, angle in group:
+            if type(angle) is int and 30 <= abs(angle) <= 60:
+                by_angle.setdefault(angle, []).append((number, line))
             # Repetition is not proof of a watermark. Every original reading
             # and every decision remains independently required.
             line.update(fragment_evidence="repeated_image_patch",
                         fragment_group=index, fragment_pages=pages)
+        # Compare only members whose own wider crop corroborates the slant.
+        for angle, subset in by_angle.items():
+            if (len({p for p, _ in subset}) >= 3
+                    and len({_compact(row["text"]) for _, row in subset}) >= 2):
+                for _, row in subset:
+                    row.update(background_angle=angle, fragment_disagreement=True)
 
 
 def mark_body_conflicts(page, lines, recognize, threshold):
@@ -195,6 +206,9 @@ def mark_body_conflicts(page, lines, recognize, threshold):
                         key = None
                     if key:
                         line["_fragment_patch"] = key
+                        angle = background_evidence(page, raster, line["bbox"], recognize, threshold)
+                        if angle is not None:
+                            line["_background_angle"] = angle
                 continue
             alternatives &= confirmation.keys()
         if len(alternatives) != 1:

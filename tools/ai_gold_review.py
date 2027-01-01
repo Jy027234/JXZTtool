@@ -16,6 +16,11 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+if __package__:
+    from .gold_encoding import encoding_issues
+else:  # Direct CLI execution from tools/.
+    from gold_encoding import encoding_issues
+
 
 SCHEMA_VERSION = "2026-07-provider-ai-gold-review"
 AI_REVIEWER = "Codex (AI-assisted, user-authorized)"
@@ -236,6 +241,12 @@ def build_ai_review(
             checks.append("baseline_order_and_provenance_verified")
         except ValueError as exc:
             errors.append({"page_id": page_id, "code": str(exc)})
+            updated_pages.append(page)
+            continue
+
+        issues = list(encoding_issues(expected))
+        if issues:
+            errors.extend(dict(page_id=page_id, code="undecoded_anchor", **issue) for issue in issues)
             updated_pages.append(page)
             continue
 

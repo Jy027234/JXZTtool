@@ -48,7 +48,8 @@ from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
-from .pdf_missing_lines import find_missing_lines
+from .pdf_missing_lines import find_missing_lines, recover_missing_lines
+from .pdf_numeric_review import review_numeric_lines
 from .pdf_ocr_conflicts import group_fragment_evidence, mark_body_conflicts
 from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
@@ -72,7 +73,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-image-body-v12"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-ocr-gaps-v13"
 
 
 def _pdf_ocr_cache_identity(
@@ -1855,6 +1856,36 @@ class PdfTextParser(ParserAdapter):
                     line_id=f"p{page_number}:t{table_index}:r{row}c{col}:" + line["line_id"],
                 ))
 
+    def _review_ocr_body(self, document, page, table_bboxes, text, timings):
+        if not self._ocr_parser or document is None or not getattr(timings, "ocr_lines", None):
+            return text
+        engine, _, _ = self._ensure_pdf_ocr_engine()
+        if not isinstance(engine, RapidOcrEngineAdapter):
+            return text
+        started = time.monotonic()
+        review_numeric_lines(
+            page, timings.ocr_lines, getattr(engine, "text_recognizer", None),
+            self._ocr_confidence_threshold, document=document,
+        )
+        text = _apply_verified_numbers(text, timings.ocr_lines)
+        failures = timings.ocr_region_failures
+        missed = [v for v in failures if v.get("region_reason") == "missed_ocr_line"]
+        if not missed:
+            timings.total_elapsed_s += time.monotonic() - started
+            return text
+        evidence, recovered = recover_missing_lines(
+            page, missed, timings.ocr_lines, engine, self._ocr_confidence_threshold,
+            table_bboxes=table_bboxes, document=document,
+        )
+        timings.total_elapsed_s += time.monotonic() - started
+        if recovered:
+            result = _insert_gap_lines(text, timings.ocr_lines, recovered)
+            if result is not None:
+                text, timings.ocr_lines = result
+                timings.ocr_region_evidence.extend(evidence)
+                failures[:] = [v for v in failures if v.get("region_reason") != "missed_ocr_line"] + missed
+        return text
+
     def _preserve_native_script(self, document, page, text, table_bboxes=(), *, separate_images=False):
         if not text or _ocr_fallback_reason_for_page(
             text, min_cid_tokens=self._ocr_bad_page_min_cid_tokens,
@@ -2324,6 +2355,7 @@ class PdfTextParser(ParserAdapter):
                 min_cols=self._dual_table_min_cols,
                 layout_reading_order_enabled=effective_layout_reading_order_enabled,
                 ocr_page_text_fn=ocr_page_text_fn,
+                review_body_fn=self._review_ocr_body if request_enable_ocr is not True else None,
                 preserve_native_fn=(
                     self._preserve_native_script
                     if request_enable_ocr is not True and not self._ocr_image_regions_enabled else None
@@ -5933,6 +5965,7 @@ def _extract_pdfplumber_layout(
         [Any, Sequence[tuple[float, float, float, float]], int, str | None],
         tuple[str | None, str | None, str | None, _OcrStageTimings],
     ] | None = None,
+    review_body_fn: Callable[..., str] | None = None,
     preserve_native_fn: Callable[..., bool] | None = None,
     ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int], None] | None = None,
     ocr_cache: "PageOcrCache | None" = None,
@@ -6237,6 +6270,10 @@ def _extract_pdfplumber_layout(
                         text_without_tables,
                     )
                     if recovered_text:
+                        if review_body_fn and column_count_hint == 1:
+                            recovered_text = review_body_fn(
+                                native_review, page, table_bboxes, recovered_text, ocr_timings,
+                            )
                         recovered_text, recovered_symbol_mappings = _normalize_pdf_symbol_text(
                             page,
                             recovered_text,
@@ -6267,6 +6304,7 @@ def _extract_pdfplumber_layout(
                             and ocr_cache.enabled
                             and not regions_enhanced
                             and not getattr(ocr_timings, "ocr_region_failures", None)
+                            and not getattr(ocr_timings, "ocr_region_evidence", None)
                             and getattr(ocr_timings, "verified_native_lines", None) is None
                         ):
                             ocr_cache.put(
@@ -6295,6 +6333,7 @@ def _extract_pdfplumber_layout(
             # Reconcile after cache reads as well. The cache stores the OCR
             # result, never a mixture tied to this native extractor.
             if (check_native and not tables and ocr_lines and not native_symbol_mappings
+                    and not any(row.get("numeric_native_verified") for row in ocr_lines)
                     and ocr_acceptance_reason in ("cache_hit", "fallback_applied")
                     and not getattr(ocr_timings, "ocr_region_failures", None) and getattr(page, "images", ())
                     and preserve_native_fn(native_review, page, native_body, separate_images=True)):
@@ -6433,6 +6472,8 @@ def _extract_pdfplumber_layout(
                 )
     _filter_repeated_pdf_figure_regions(layouts)
     group_fragment_evidence(layouts)
+    for layout in layouts:
+        _isolate_background_lines(layout)
     return layouts
 
 
@@ -6558,16 +6599,97 @@ def _ocr_line_records_for_page(
     return records
 
 
+def _ocr_text_spans(text, lines):
+    """Require a complete ordered mapping, including repeated identical lines."""
+    spans = []
+    offset = 0
+    for line in lines:
+        value = line["text"].strip()
+        while offset < len(text) and text[offset].isspace():
+            offset += 1
+        if not value or not text.startswith(value, offset):
+            return None
+        spans.append((offset, offset + len(value)))
+        offset += len(value)
+    return spans if not text[offset:].strip() else None
+
+
+def _apply_verified_numbers(text, lines):
+    verified = [i for i, line in enumerate(lines) if line.get("numeric_native_verified")
+                and line.get("review_reason") == "ocr_numeric_conflict"]
+    if not verified:
+        return text
+    spans = _ocr_text_spans(text, lines)
+    if not spans:
+        return text
+    for i in reversed(verified):
+        line = lines[i]
+        start, end = spans[i]
+        original = line["text"]
+        value = line.pop("review_candidate")
+        text = text[:start] + value + text[end:]
+        line.pop("review_reason")
+        line.update(text=value, ocr_original=original, source_kind="pdf_native_text",
+                    ocr_original_confidence=line.pop("confidence", None))
+    return text
+
+
+def _insert_gap_lines(text, lines, recovered):
+    """Insert between adjacent source rows without reflowing the rest of the page."""
+    spans = _ocr_text_spans(text, lines)
+    if not spans or not all(row.get("bbox") for row in lines):
+        return None
+    slots = {}
+    for row in recovered:
+        _, top, _, bottom = row["bbox"]
+        gaps = [i for i in range(1, len(lines))
+                if lines[i-1]["bbox"][3] <= top < bottom <= lines[i]["bbox"][1]]
+        if len(gaps) != 1 or gaps[0] in slots:
+            return None
+        slots[gaps[0]] = row
+    merged = list(lines)
+    for i in sorted(slots, reverse=True):
+        left, right = spans[i-1][1], spans[i][0]
+        merged.insert(i, slots[i])
+        text = text[:left] + "\n\n" + slots[i]["text"] + "\n\n" + text[right:]
+    return text, merged
+
+
+def _isolate_background_lines(layout):
+    """Keep disputed slanted artwork readings out of horizontal prose."""
+    lines = layout.ocr_lines
+    indices = [i for i, line in enumerate(lines) if line.get("background_angle")
+               and line.get("fragment_disagreement") and line.get("fragment_pages", 0) >= 3
+               and line.get("review_reason") == "ocr_unconfirmed_fragment"]
+    if not indices or len(indices) == len(lines):
+        return
+    text = layout.text_without_tables or ""
+    spans = _ocr_text_spans(text, lines)
+    if not spans:
+        return
+    for i in reversed(indices):
+        start, end = spans[i]
+        text = text[:start] + text[end:]
+    layout.text_without_tables = text.strip()
+    layout.final_text_token_count = _estimate_token_count(layout.text_without_tables)
+    for i in indices:
+        layout.unassigned_ocr_reviews.append(dict(lines[i], background_excluded=True))
+    layout.ocr_lines = [line for i, line in enumerate(lines) if i not in indices]
+
+
 def _retain_unassigned_reviews(layout, located_lines):
     """Paragraph splitting or header removal must not lose a flagged source line."""
     rows = getattr(layout, "ocr_lines", ()) or ()
     evidence = getattr(layout, "ocr_region_evidence", ()) or ()
-    if not evidence and not any(row.get("review_reason") for row in rows):
+    if not evidence and not any(row.get("review_reason") or row.get("ocr_original") for row in rows):
         return
     assigned = {line.get("line_id") for group in located_lines for line in group}
     missing = [row for row in rows if row.get("review_reason") and row.get("line_id") not in assigned]
+    for row in rows:
+        if row.get("numeric_native_verified") and row.get("ocr_original") and row.get("line_id") not in assigned:
+            missing.append(dict(row, review_reason="ocr_numeric_conflict"))
     if missing:
-        layout.unassigned_ocr_reviews = missing
+        layout.unassigned_ocr_reviews = [*getattr(layout, 'unassigned_ocr_reviews', ()), *missing]
     if not evidence:
         return
     boxes = {tuple(line["bbox"]) for group in located_lines for line in group if line.get("bbox")}

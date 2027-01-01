@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.gold_encoding import encoding_issues  # noqa: E402
 from tools.provider_comparison_report import build_report  # noqa: E402
 from parsecore.tables import resolve_table_grid  # noqa: E402
 
@@ -458,6 +459,9 @@ def score_page(
     ]
     provider_id = str(provider.get("provider_id") or "")
     vetoes: list[str] = []
+    # A parser echoing an unreadable historical label cannot validate itself.
+    if any(encoding_issues(expected)):
+        vetoes.append("undecoded_anchor")
     if str(provider.get("status") or "") != "done":
         vetoes.append("provider_not_completed")
     if not evidence:

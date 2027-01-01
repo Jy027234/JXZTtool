@@ -2,7 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from parsecore.pdf_missing_lines import find_missing_lines
+from parsecore import pdf_missing_lines
+from parsecore.ocr import RapidOcrEngineAdapter
+from parsecore.pdf_missing_lines import find_missing_lines, recover_missing_lines
 
 Image = pytest.importorskip("PIL.Image")
 ImageDraw = pytest.importorskip("PIL.ImageDraw")
@@ -107,3 +109,119 @@ def test_failed_second_render_preserves_missing_line_warning():
     )
     assert "candidate" not in issue
     assert issue["region_reason"] == "missed_ocr_line"
+
+
+def _missing(text="Synthetic prose missing from this document"):
+    page, image, lines = _fixture()
+    page.page_number = 1
+    engine = RapidOcrEngineAdapter(SimpleNamespace(text_recognizer=lambda _: ([(text, .98)], 0)))
+    missed = find_missing_lines(page, image, lines, engine.text_recognizer, .5)
+    src = SimpleNamespace(rotation=0, first_widget=None, first_annot=None,
+                          rect=page, get_image_info=lambda: [])
+    return page, missed, lines, engine, [src]
+
+
+def test_exact_cross_render_and_context_recover_once(monkeypatch):
+    page, missed, lines, engine, document = _missing()
+    original = dict(missed[0])
+    text, box = original["candidate"], original["bbox"]
+    missed.append({"bbox": (0, 0, 10, 10), "region_reason": "missed_ocr_line"})
+    monkeypatch.setattr(pdf_missing_lines, "_cross_read",
+                        lambda *_: ((text, .92), (text, .91), box))
+    evidence, rows = recover_missing_lines(page, missed, lines, engine, .5, document=document)
+    assert len(rows) == len(evidence) == len(missed) == 1
+    assert missed[0]["bbox"] == (0, 0, 10, 10)
+    assert rows[0]["region_retry"] and rows[0]["text"] == text
+    assert rows[0]["bbox"] == evidence[0]["bbox"] == evidence[0]["context_bbox"] == box
+    assert rows[0]["confidence"] == evidence[0]["confidence"] == .91
+    assert evidence[0]["candidate_dpi"] == [144, 216]
+    assert evidence[0]["verification_method"] == "mupdf_crop_and_context_exact"
+    assert evidence[0]["reason"] == "recovered_text"
+    retry = [original]
+    assert recover_missing_lines(page, retry, lines + rows, engine, .5, document=document) == ([], [])
+    assert retry == [original]
+
+
+@pytest.mark.parametrize("case", [
+    "no_document", "wrong_page_size", "annotation", "rotation", "table", "existing", "duplicate",
+    "missing_render", "one_scale", "numeric", "image", "context_disagrees", "crop_disagrees",
+    "spacing", "shifted", "low_context", "no_context", "no_crop", "provider_error", "remote",
+])
+def test_unsafe_gaps_keep_source_and_review(monkeypatch, case):
+    text = "Synthetic technical text for verification" + (" 123" if case == "numeric" else "")
+    page, missed, lines, engine, document = _missing(text)
+    issue = missed[0]
+    box = issue["bbox"]
+    if case == "no_document":
+        document = None
+    elif case == "wrong_page_size":
+        document[0].rect = SimpleNamespace(width=500, height=400)
+    elif case == "annotation":
+        document[0].first_annot = object()
+    elif case == "rotation":
+        document[0].rotation = 90
+    elif case == "existing":
+        lines.append({"bbox": box})
+    elif case == "duplicate":
+        lines[0]["text"] = text
+    elif case == "missing_render":
+        issue.pop("candidate_dpi")
+    elif case == "one_scale":
+        issue["candidate_dpi"] = [144, 144]
+    elif case == "image":
+        document[0].get_image_info = lambda: [{"bbox": box}]
+    elif case == "remote":
+        engine = lambda *_: pytest.fail("remote invocation")
+
+    def check(*args):
+        if case == "provider_error":
+            raise RuntimeError("synthetic failure")
+        if case == "remote":
+            pytest.fail("remote invocation")
+        tight = None if case == "no_crop" else (text + ("s" if case == "crop_disagrees" else ""), .97)
+        context = text.replace(" ", "  ") if case == "spacing" else text
+        if case == "context_disagrees":
+            context += "s"
+        if case == "shifted":
+            return tight, (context, .96), (box[0] + 20, *box[1:])
+        if case == "no_context":
+            return tight, None, None
+        return tight, (context, .71 if case == "low_context" else .95), box
+
+    monkeypatch.setattr(pdf_missing_lines, "_cross_read", check)
+    assert recover_missing_lines(
+        page, missed, lines, engine, .5, document=document, table_bboxes=[box] if case == "table" else [],
+    ) == ([], [])
+    assert missed == [issue] and issue["candidate"] == text and issue["bbox"] == box
+    if case == "numeric":
+        assert issue["line_detail"] == "numeric_unverified"
+        assert issue["numeric_candidate"] and issue["context_located"]
+        assert issue["crop_agreement"] == issue["context_agreement"] == "exact"
+    if case == "spacing":
+        assert issue["context_agreement"] == "spacing_only"
+    if case == "shifted":
+        assert issue["context_located"] and not issue["context_aligned"]
+
+
+@pytest.mark.parametrize("case", ["unique", "split", "weak", "shifted"])
+def test_context_relocates_exactly_one_line_at_original_position(case):
+    pdf = pytest.importorskip("pymupdf")
+    text = "Synthetic text from a separate context"
+    box = (80, 60, 210, 75)
+
+    class Detector:
+        def text_recognizer(self, crops):
+            return [(text, .98)], 0
+
+        def __call__(self, pixels):
+            x = 100 if case != "shifted" else 300
+            polygon = [[x, 200], [533, 200], [533, 250], [x, 250]]
+            return [[polygon, text, .7 if case == "weak" else .95]] * (2 if case == "split" else 1), {}
+
+    with pdf.open() as doc:
+        page = doc.new_page(width=360, height=180)
+        page.insert_text((83, 71), text, fontsize=7)
+        tight, context, found = pdf_missing_lines._cross_read(page, box, Detector(), .85)
+    assert tight == (text, .98)
+    assert bool(context) == (case in ("weak", "unique"))
+    assert bool(found) == (case in ("weak", "unique"))

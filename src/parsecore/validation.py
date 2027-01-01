@@ -36,7 +36,7 @@ from .publication import (
 from .quality import evaluate_parse_quality
 from .recognition_review import recognition_items
 
-VALIDATION_RULE_VERSION = "2027-01-publication-validation-rules-v6"
+VALIDATION_RULE_VERSION = "2027-01-publication-validation-rules-v7"
 
 #: Artifact family -> the staged view that satisfies it.
 _ARTIFACT_STAGE_KEYS: Mapping[str, tuple[str, ...]] = {

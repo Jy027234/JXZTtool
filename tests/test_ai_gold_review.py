@@ -112,6 +112,12 @@ def test_build_ai_review_records_explicit_nonhuman_scope(tmp_path: Path) -> None
     assert queue_out["pages"][0]["review"]["reviewer"].startswith("Codex")
     assert queue_out["pages"][0]["expected"]["anchors"] == ["Title", "Body"]
 
+    corrupt = evaluation.read_text(encoding="utf-8").replace("Body", "(cid:777)")
+    evaluation.write_text(corrupt, encoding="utf-8")
+    refused, audit = build_ai_review(queue_path=queue, manifest_path=manifest, evaluation_path=evaluation)
+    assert audit["status"] == "failed" and audit["errors"][0]["code"] == "undecoded_anchor"
+    assert refused["pages"][0]["review_status"] == "pending"
+
 
 def test_build_ai_review_accepts_confirmed_blank_page_and_forbids_synthetic_title(tmp_path: Path) -> None:
     packet = tmp_path / "packet"

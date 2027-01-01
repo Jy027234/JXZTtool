@@ -22,6 +22,18 @@ def _review_hints(item, evidence):
                 type(x) in (int, float) and math.isfinite(x) for x in b) for b in (focus, box))
                 and all(box[i] <= focus[i] < focus[i+2] <= box[i+2] for i in (0, 1))):
             item["review_bbox"] = list(focus)
+    if item.get("region_reason") == "missed_ocr_line":
+        if evidence.get("line_detail") in (
+            "context_conflict", "crop_conflict", "numeric_unverified", "image_overlap",
+            "context_unconfirmed", "unverified_render", "duplicate_text", "non_prose",
+        ):
+            item["line_detail"] = evidence["line_detail"]
+        for key in ("crop_agreement", "context_agreement"):
+            if evidence.get(key) in ("exact", "spacing_only", "conflict", "unavailable"):
+                item[key] = evidence[key]
+        for key in ("context_located", "context_aligned", "context_low_confidence", "numeric_candidate"):
+            if type(evidence.get(key)) is bool:
+                item[key] = evidence[key]
     if item["code"] == "ocr_unconfirmed_fragment":
         kind = evidence.get("fragment_evidence")
         if kind in ("ink_present", "unresolved"):
@@ -30,6 +42,10 @@ def _review_hints(item, evidence):
             group, pages = evidence.get("fragment_group"), evidence.get("fragment_pages")
             if type(group) is int and group >= 1 and type(pages) is int and pages >= 3:
                 item.update(fragment_evidence=kind, fragment_group=group, fragment_pages=pages)
+                angle = evidence.get("background_angle")
+                if (type(angle) is int and 30 <= abs(angle) <= 60
+                        and evidence.get("background_excluded") is True):
+                    item.update(background_angle=angle, background_excluded=True)
 
 
 def recognition_items(blocks):
