@@ -22,16 +22,28 @@ def _review_hints(item, evidence):
                 type(x) in (int, float) and math.isfinite(x) for x in b) for b in (focus, box))
                 and all(box[i] <= focus[i] < focus[i+2] <= box[i+2] for i in (0, 1))):
             item["review_bbox"] = list(focus)
+    if item["code"] == "ocr_numeric_conflict":
+        if evidence.get("numeric_evidence") in (
+            "secondary_original_glyph", "secondary_candidate_glyph", "secondary_original_line",
+            "secondary_candidate_line", "secondary_inconclusive", "secondary_context_conflict",
+        ):
+            item["numeric_evidence"] = evidence["numeric_evidence"]
+        index = evidence.get("numeric_character_index")
+        text = evidence.get("text")
+        if type(index) is int and isinstance(text, str) and 0 <= index < len(text):
+            item["numeric_character_index"] = index
     if item.get("region_reason") == "missed_ocr_line":
         if evidence.get("line_detail") in (
             "context_conflict", "crop_conflict", "numeric_unverified", "image_overlap",
             "context_unconfirmed", "unverified_render", "duplicate_text", "non_prose",
+            "secondary_conflict", "secondary_unconfirmed", "clipped_row", "context_misaligned",
         ):
             item["line_detail"] = evidence["line_detail"]
-        for key in ("crop_agreement", "context_agreement"):
+        for key in ("crop_agreement", "context_agreement", "secondary_agreement", "secondary_crop_agreement"):
             if evidence.get(key) in ("exact", "spacing_only", "conflict", "unavailable"):
                 item[key] = evidence[key]
-        for key in ("context_located", "context_aligned", "context_low_confidence", "numeric_candidate"):
+        for key in ("context_located", "context_aligned", "context_low_confidence", "numeric_candidate",
+                    "secondary_located", "secondary_aligned", "secondary_low_confidence"):
             if type(evidence.get(key)) is bool:
                 item[key] = evidence[key]
     if item["code"] == "ocr_unconfirmed_fragment":

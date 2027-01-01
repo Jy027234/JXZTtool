@@ -79,7 +79,94 @@ def _compare(source, box, line, recognize, threshold, pdf):
     _mark_disagreement(line, _compact(line["text"]), readings)
 
 
-def review_numeric_lines(page, lines, recognize, threshold, *, document=None):
+def _glyph_context(image, count, index):
+    """Return a short context and the same crop with just the disputed ink erased."""
+    import cv2
+    import numpy as np
+
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    # Reject clipped margins and merged/split glyphs. This projection is only
+    # a probe for context sensitivity, never proof of a character's identity.
+    if ink[[0, -1], :].any() or ink[:, [0, -1]].any():
+        return None
+    edges = np.flatnonzero(np.diff(np.r_[False, ink.any(axis=0), False]))
+    if len(edges) != 2 * count:
+        return None
+    bands = edges.reshape(-1, 2)
+    start = bands[max(0, index - 2), 0]
+    end = bands[min(count - 1, index + 2), 1]
+    a, b = bands[index]
+    pad = max(1, len(gray) // 10)
+    local = np.pad(image[:, start:end], ((0, 0), (pad, pad), (0, 0)), constant_values=255)
+    masked = local.copy()
+    masked[:, pad + a - start:pad + b - start] = 255
+    return local, masked
+
+
+def _strong_reads(secondary, images, threshold):
+    reads = secondary.recognize(images)
+    if len(reads) != len(images):
+        return []
+    values = []
+    for text, score in reads:
+        if not isinstance(text, str) or not max(.90, threshold) <= score <= 1 or not text.strip():
+            return []
+        values.append("".join(text.split()))
+    return values
+
+
+def _independent_evidence(source, line, secondary, threshold, pdf):
+    """Record independent support or sensitivity to context, without choosing a reading."""
+    import numpy as np
+
+    box = pdf.Rect(line["bbox"])
+    if not (source.rect.contains(box) and 2 <= box.height <= 60
+            and 1 <= box.width <= min(480, 40 * box.height)):
+        return
+    original = "".join(line["text"].split())
+    candidate = "".join(line["review_candidate"].split())
+    if not original or not candidate or _digits(original) == _digits(candidate):
+        return
+    changes = [i for i, (a, b) in enumerate(zip(original, candidate)) if a != b]
+    single = len(original) == len(candidate) and len(changes) == 1
+    if single:
+        index = changes[0]
+        offsets = [i for i, c in enumerate(line["text"]) if not c.isspace()]
+        line["numeric_character_index"] = offsets[index]
+    line["numeric_evidence"] = "secondary_inconclusive"
+    images = []
+    for dpi in (216, 288, 360):
+        pix = source.get_pixmap(clip=box, dpi=dpi, alpha=False, colorspace=pdf.csRGB)
+        images.append(np.asarray(pix.pil_image()))
+    full = _strong_reads(secondary, images, threshold)
+    if not full or len(set(full)) != 1 or full[0] not in (original, candidate):
+        return
+    side = "original" if full[0] == original else "candidate"
+    line["numeric_evidence"] = f"secondary_{side}_line"
+    if not single or len(original) <= 5 or not (original.isascii() and candidate.isascii()):
+        return
+
+    probes = []
+    for image in images[:2]:
+        pair = _glyph_context(image, len(original), index)
+        if pair is None:
+            return
+        probes.extend(pair)
+    context = _strong_reads(secondary, probes, threshold)
+    if not context:
+        return
+    start, end = max(0, index - 2), index + 3
+    missing = original[start:index] + original[index + 1:end]
+    if context[1] != missing or context[3] != missing:
+        return
+    if context[0] == context[2] == full[0][start:end]:
+        line["numeric_evidence"] = f"secondary_{side}_glyph"
+    else:
+        line["numeric_evidence"] = "secondary_context_conflict"
+
+
+def review_numeric_lines(page, lines, recognize, threshold, *, document=None, secondary=None):
     """Mark extra disagreements and flag native evidence for the parser to reconcile."""
     if document is None or any("_scan_grid" in row or "row_index" in row for row in lines):
         return
@@ -99,6 +186,8 @@ def review_numeric_lines(page, lines, recognize, threshold, *, document=None):
             continue
         reason = line.get("review_reason")
         if reason == "ocr_numeric_conflict":
+            line.pop("numeric_evidence", None)
+            line.pop("numeric_character_index", None)
             line.pop("numeric_native_verified", None)
             try:
                 if _verified(page, source, line, pdf):
@@ -123,3 +212,13 @@ def review_numeric_lines(page, lines, recognize, threshold, *, document=None):
             _compare(source, box, line, recognize, threshold, pdf)
         except Exception:
             continue
+    if secondary is None:
+        return
+    pending = [line for line in lines if line.get("source_kind") == "pdf_ocr_fallback"
+               and line.get("review_reason") == "ocr_numeric_conflict"
+               and not line.get("numeric_native_verified")]
+    for line in pending[:8]:
+        try:
+            _independent_evidence(source, line, secondary, threshold, pdf)
+        except Exception:
+            continue  # Neither missing nor malformed evidence can settle a conflict.

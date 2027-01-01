@@ -225,3 +225,97 @@ def test_context_relocates_exactly_one_line_at_original_position(case):
     assert tight == (text, .98)
     assert bool(context) == (case in ("weak", "unique"))
     assert bool(found) == (case in ("weak", "unique"))
+
+
+@pytest.mark.parametrize("case", [
+    "new", "original", "missing_detector", "weak", "shifted", "context_conflict", "numeric",
+    "crop_conflict", "original_conflict", "unavailable", "changed_character", "spacing",
+    "clipped_spacing", "second_scale_conflict", "adjacent", "table", "image", "prose_duplicate",
+])
+def test_independent_detector_and_isolated_crops_cannot_vote_away_a_conflict(monkeypatch, case):
+    import numpy as np
+
+    text = "Synthetic source line for review" + (" 123" if case == "numeric" else "")
+    page, missed, lines, engine, document = _missing(text)
+    issue = missed[0]
+    box = issue["bbox"]
+    if case not in ("original", "original_conflict"):
+        for key in ("candidate", "candidate_dpi", "confidence"):
+            issue.pop(key)
+    expanded = (box[0], box[1]-1, box[2], box[3]+1)
+    if case == "adjacent":
+        lines[0]["bbox"] = (30, 20, 260, box[1]-.25)
+    if case == "image":
+        document[0].get_image_info = lambda: [{"bbox": expanded}]
+    if case == "prose_duplicate":
+        lines[0]["text"] = text
+
+    class Reader:
+        def recognize(self, images):
+            if case == "unavailable":
+                return []
+            conflict = case in ("crop_conflict", "original_conflict") or (
+                case == "second_scale_conflict" and images[0].shape[0] == 32
+            )
+            return [(text + ("s" if conflict else ""), .96)]
+
+    def context(source, rect, detect):
+        if case == "missing_detector":
+            return None, None
+        located = (box[0]+30, *box[1:]) if case == "shifted" else box
+        return (text + ("s" if case == "context_conflict" else ""), .72 if case == "weak" else .92), located
+
+    def isolated(source, rect, dpi=180):
+        pixels = np.zeros((24 if dpi == 180 else 32, 320, 3), dtype=np.uint8)
+        return pixels, box if case == "spacing" else expanded
+
+    raw = text
+    if case in ("clipped_spacing", "spacing", "second_scale_conflict"):
+        raw = text.replace(" ", "")
+    if case == "changed_character":
+        raw += "s"
+    monkeypatch.setattr(pdf_missing_lines, "_isolated_gap", isolated)
+    monkeypatch.setattr(pdf_missing_lines, "_context_read", context)
+    monkeypatch.setattr(pdf_missing_lines, "_cross_read", lambda *_: ((raw, .97), (text, .99), box))
+    evidence, rows = recover_missing_lines(
+        page, missed, lines, engine, .5, document=document, secondary=Reader(),
+        table_bboxes=[(30, box[3]+.25, 260, 50)] if case == "table" else [],
+    )
+    if case in ("new", "original", "clipped_spacing"):
+        assert not missed and len(rows) == len(evidence) == 1
+        assert rows[0]["text"] == text and rows[0]["confidence"] == .92
+        assert rows[0]["bbox"] == evidence[0]["bbox"] == expanded
+        assert evidence[0]["verification_method"] == "dual_ocr_gap_and_context_exact"
+        assert evidence[0]["secondary_bbox"] == box
+        assert bool(evidence[0].get("crop_clipped")) == (case == "clipped_spacing")
+    else:
+        assert not rows and not evidence and missed == [issue]
+        assert issue["candidate"] == text and issue.get("line_detail")
+        if case in ("adjacent", "table"):
+            assert issue["line_detail"] == "clipped_row"
+        if case == "numeric":
+            assert issue["line_detail"] == "numeric_unverified"
+        if case in ("spacing", "changed_character", "second_scale_conflict"):
+            assert issue["line_detail"] == "crop_conflict"
+
+
+@pytest.mark.parametrize("case", ["isolated", "side", "second_row", "merged"])
+def test_gap_rescan_includes_cut_ink_but_never_crosses_a_row(case):
+    pdf = pytest.importorskip("pymupdf")
+    with pdf.open() as doc:
+        page = doc.new_page(width=360, height=180)
+        box = (80, 60, 210, 72)
+        page.draw_rect((82, 59, 208, 73), color=None, fill=(0, 0, 0))
+        if case == "side":
+            page.draw_rect((75, 61, 77, 66), color=None, fill=(0, 0, 0))
+        elif case == "second_row":
+            page.draw_rect((81, 68, 209, 70), color=None, fill=(1, 1, 1))
+        elif case == "merged":
+            page.draw_rect((82, 72, 208, 80), color=None, fill=(0, 0, 0))
+        result = pdf_missing_lines._isolated_gap(page, box)
+        if case != "isolated":
+            assert result is None
+        else:
+            pixels, expanded = result
+            assert expanded[1] < box[1] and expanded[3] > box[3]
+            assert pixels[[0, -1]].min() >= 160

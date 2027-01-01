@@ -25,3 +25,31 @@ def test_matching_corrupt_labels_cannot_authorize_promotion(tmp_path):
     assert token not in str(status)
     assert path.read_text(encoding="utf8") == original
     assert not list(encoding_issues({"anchors": ["CID references", "设备 A 120"]}))
+
+
+def test_draft_corrects_all_exact_occurrences_and_revokes_approval():
+    import pytest
+
+    from tools.gold_encoding import draft_encoding_revision
+
+    old = "(cid:12)"
+    page = dict(id="p", review_status="approved", review={"reviewer": "prior"},
+                expected={"anchors": ["keep", old], "orderedAnchors": [old], "tableAnchors": ["\ufffd"]})
+    refs = [{"field": "anchors", "index": 2}, {"field": "orderedAnchors", "index": 1}]
+    change = dict(page_id="p", original_anchor=old, proposal="verified", refs=refs)
+    draft = draft_encoding_revision(page, [change])
+    assert draft["review_status"] == "pending" and draft["review"] == {}
+    assert draft["expected"]["anchors"] == ["keep", "verified"]
+    assert draft["expected"]["orderedAnchors"] == ["verified"]
+    assert draft["encoding_revision"] == dict(revised=refs, unresolved=[dict(field="tableAnchors", index=1)])
+    assert draft_encoding_revision(page, [])["review_status"] == "pending"
+    for bad in [dict(page_id="q"), dict(original_anchor="(cid:13)"), dict(refs=refs[:1]),
+                dict(refs=refs * 2), dict(proposal="keep"), dict(proposal=" "),
+                dict(proposal="\ufffd"), dict(proposal="A\ue000")]:
+        with pytest.raises(ValueError):
+            draft_encoding_revision(page, [change | bad])
+    with pytest.raises(ValueError):
+        draft_encoding_revision(page, [change, change])
+    with pytest.raises(ValueError):
+        draft_encoding_revision(draft, [change])
+    assert page["review"] and page["expected"]["anchors"][1] == old

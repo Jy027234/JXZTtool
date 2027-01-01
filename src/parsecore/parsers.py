@@ -50,6 +50,7 @@ from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
 from .pdf_missing_lines import find_missing_lines, recover_missing_lines
 from .pdf_numeric_review import review_numeric_lines
+from .pdf_second_read import second_read_identity, second_reader
 from .pdf_ocr_conflicts import group_fragment_evidence, mark_body_conflicts
 from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
@@ -73,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-ocr-gaps-v13"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-independent-reading-v14"
 
 
 def _pdf_ocr_cache_identity(
@@ -101,6 +102,7 @@ def _pdf_ocr_cache_identity(
     pdf_options = repr(
         (
             _PDF_OCR_OUTPUT_VERSION,
+            second_read_identity(),
             provider_options,
             bool(provider_enabled),
             int(render_resolution),
@@ -1863,9 +1865,10 @@ class PdfTextParser(ParserAdapter):
         if not isinstance(engine, RapidOcrEngineAdapter):
             return text
         started = time.monotonic()
+        secondary = second_reader(engine)
         review_numeric_lines(
             page, timings.ocr_lines, getattr(engine, "text_recognizer", None),
-            self._ocr_confidence_threshold, document=document,
+            self._ocr_confidence_threshold, document=document, secondary=secondary,
         )
         text = _apply_verified_numbers(text, timings.ocr_lines)
         failures = timings.ocr_region_failures
@@ -1875,7 +1878,7 @@ class PdfTextParser(ParserAdapter):
             return text
         evidence, recovered = recover_missing_lines(
             page, missed, timings.ocr_lines, engine, self._ocr_confidence_threshold,
-            table_bboxes=table_bboxes, document=document,
+            table_bboxes=table_bboxes, document=document, secondary=secondary,
         )
         timings.total_elapsed_s += time.monotonic() - started
         if recovered:

@@ -785,6 +785,72 @@ extensions = [".pdf"]
                 self.assertEqual([item["source"] for item in report["samples"]],
                                  [f"baseline:{name}.json" for name in names])
 
+    def test_pdf_text_shares_only_matching_profiles_and_separates_cache_timings(self) -> None:
+        config = PDF_PROVIDER_COMPARE_CONFIG.replace(
+            'profiles = ["default"]', 'profiles = ["default", "large-pdf-catalog"]',
+        )
+        with TemporaryWorkspace(config) as workspace:
+            sample = workspace.create_pdf("synthetic.pdf", [["Synthetic content"]])
+            for name in ("a", "b", "c"):
+                workspace.create_text_file(f"{name}.json", json.dumps({"fixtures": [{"path": sample.name}]}))
+            suite = workspace.create_text_file("suite.json", json.dumps({"samples": [
+                {"baseline": "a.json"}, {"baseline": "b.json", "profile": "large-pdf-catalog"},
+                {"baseline": "c.json"},
+            ]}))
+            args = ["--config", str(workspace.config_path), "--suite", str(suite), "--provider", "pdf-text"]
+            parser = provider_comparison_report.PdfTextParser
+            output, progress = io.StringIO(), io.StringIO()
+            with (
+                patch.object(parser, "parse", autospec=True, side_effect=parser.parse) as parse,
+                patch("parsecore.api_payloads.build_ir_projection", wraps=api_payloads.build_ir_projection) as ir,
+                redirect_stdout(output), redirect_stderr(progress),
+            ):
+                self.assertEqual(provider_comparison_main([*args, "--progress"]), 0)
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(ir.call_count, 3)
+            self.assertEqual(progress.getvalue().count(" done:"), 3)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["summary"]["shared_parse_evaluations"], 1)
+            self.assertEqual(report["summary"]["parse_cache"], {"observations": 2, "misses": 2, "hits": 0})
+            first, fast, shared = (s["providers"][0] for s in report["samples"])
+            self.assertIsNotNone(fast["elapsed_s"])
+            self.assertEqual(shared["parse_source_sample_index"], 1)
+            self.assertEqual(shared["source_elapsed_s"], first["elapsed_s"])
+            self.assertIsNone(shared["elapsed_s"])
+            self.assertIsNone(shared["provider_report"]["providers"][0]["provider_elapsed_s"])
+            self.assertNotIn("parse_cache_state", shared)
+            self.assertIn("shared from sample 1", render_markdown(report))
+            self.assertTrue(all(b["block_id"].startswith("compare-3-pdf-text-") for b in shared["gold_evidence"]))
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(provider_comparison_main([*args, "--reuse-parser-instances"]), 0)
+            warm = json.loads(output.getvalue())
+            self.assertEqual(warm["summary"]["shared_parse_evaluations"], 0)
+            self.assertEqual(warm["summary"]["parse_cache"], {"observations": 3, "misses": 2, "hits": 1})
+            self.assertEqual(warm["gate_summary"], report["gate_summary"])
+            independent = warm["samples"][2]["providers"][0]
+            for field in ("gold_evidence", "coverage_summary", "provider_score", "ir_summary", "recommendation"):
+                self.assertEqual(shared[field], independent[field])
+
+    def test_pdf_text_rebinds_table_and_paragraph_links_without_rewriting_content(self) -> None:
+        original = Block(doc_id="old", block_id="old-t-2", type=BlockType.TABLE, content="old-t-2", metadata={
+            "table_group_id": "old:tblgrp:p1", "continuation_group_id": "old:tblgrp:p1",
+            "continues_from": "old-t-1", "continues_to": "old-t-3", "cells": [["old-t-2"]],
+            "merged_block_ids": ["old-p-4", "old-p-5"], "parse_cache_hit": False,
+        })
+        source = provider_comparison_report._ProfileParse(1, 1.0, (original,))
+        (copy,) = provider_comparison_report._profile_blocks(source, "new")
+        self.assertEqual((copy.doc_id, copy.block_id, copy.content), ("new", "new-t-2", "old-t-2"))
+        self.assertEqual(copy.metadata, {
+            "table_group_id": "new:tblgrp:p1", "continuation_group_id": "new:tblgrp:p1",
+            "continues_from": "new-t-1", "continues_to": "new-t-3", "cells": [["old-t-2"]],
+            "merged_block_ids": ["new-p-4", "new-p-5"],
+        })
+        copy.metadata["cells"][0][0] = "changed"
+        self.assertEqual(original.metadata["cells"], [["old-t-2"]])
+        self.assertEqual(original.metadata["continues_from"], "old-t-1")
+
     def test_shared_parse_excludes_repeats_benchmarks_page_parts_and_changed_inputs(self) -> None:
         conversions = []
 

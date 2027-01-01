@@ -38,6 +38,7 @@ from parsecore.config import (  # noqa: E402
 from parsecore.models import Block, BlockType, ParseJob, ParseJobState, ParseRequest  # noqa: E402
 from parsecore.parsers import (  # noqa: E402
     DoclingParser,
+    PdfTextParser,
     PyMuPdf4LlmParser,
     build_parser,
     build_parser_or_placeholder,
@@ -764,32 +765,47 @@ class _ProfileParse:
     blocks: tuple[Block, ...]
 
 
-def _same_pdf_key(parser: Any, provider_id: str, path: Path) -> tuple[str, str, bytes] | None:
-    # Only these built-in adapters ignore the requested profile during
-    # extraction. The provider configuration is fixed for one build_report.
-    if type(parser) not in (DoclingParser, PyMuPdf4LlmParser) or path.suffix.lower() != ".pdf":
+_PdfKey = tuple[str, str, bytes, str | None]
+
+
+def _same_pdf_key(parser: Any, provider_id: str, path: Path, profile: str) -> _PdfKey | None:
+    # Provider configuration is fixed for one build_report. Unlike Docling
+    # and PyMuPDF4LLM, pdf-text selects layout and OCR paths by profile.
+    if type(parser) not in (DoclingParser, PyMuPdf4LlmParser, PdfTextParser) or path.suffix.lower() != ".pdf":
         return None
+    extraction_profile = profile if type(parser) is PdfTextParser else None
     if path.parent.name in {"_api_uploads", "_api_transient"}:
         return None  # source_title can include the request doc_id
     try:
         with path.open("rb") as stream:
-            return provider_id, str(path), hashlib.file_digest(stream, "sha256").digest()
+            return provider_id, str(path), hashlib.file_digest(stream, "sha256").digest(), extraction_profile
     except OSError:
         return None  # let the parser report normal input errors
 
 
 def _profile_blocks(source: _ProfileParse, doc_id: str) -> tuple[Block, ...]:
-    # Both built-ins generate <doc_id>-<suffix> IDs, with no document IDs
-    # in the block metadata. Nested tables must not alias another report.
-    return tuple(
-        replace(
-            block,
-            doc_id=doc_id,
-            block_id=doc_id + block.block_id[len(block.doc_id):],
-            metadata=deepcopy(block.metadata),
-        )
-        for block in source.blocks
-    )
+    # Rebind only parser-generated references. Text, cells and other nested
+    # evidence can contain arbitrary strings and must remain verbatim.
+    old_id = source.blocks[0].doc_id
+
+    def reference(value: str) -> str:
+        if value.startswith((old_id + "-", old_id + ":tblgrp:")):
+            return doc_id + value[len(old_id):]
+        return value
+
+    def rebind(block: Block) -> Block:
+        metadata = deepcopy(block.metadata)
+        for key in ("continues_from", "continues_to", "table_group_id", "continuation_group_id"):
+            if isinstance(metadata.get(key), str):
+                metadata[key] = reference(metadata[key])
+        if isinstance(metadata.get("merged_block_ids"), list):
+            metadata["merged_block_ids"] = [reference(item) for item in metadata["merged_block_ids"]]
+        # A comparison reuse is neither a cold nor a warm pdf-text parse.
+        for key in ("parse_cache_enabled", "parse_cache_hit", "parse_cache_state"):
+            metadata.pop(key, None)
+        return replace(block, doc_id=doc_id, block_id=reference(block.block_id), metadata=metadata)
+
+    return tuple(rebind(block) for block in source.blocks)
 
 
 def _run_provider(
@@ -806,7 +822,7 @@ def _run_provider(
     track_python_memory: bool,
     include_table_evidence: bool = False,
     parser_cache: dict[str, Any] | None = None,
-    profile_parses: dict[tuple[str, str, bytes], _ProfileParse] | None = None,
+    profile_parses: dict[_PdfKey, _ProfileParse] | None = None,
 ) -> dict[str, Any]:
     parser_config = parser_settings.get(provider_id)
     if parser_config is None:
@@ -852,7 +868,7 @@ def _run_provider(
         tenant_id="provider-comparison",
         quota_key="compare",
     )
-    key = _same_pdf_key(parser, provider_id, path) if profile_parses is not None else None
+    key = _same_pdf_key(parser, provider_id, path, profile) if profile_parses is not None else None
     source = profile_parses.get(key) if profile_parses is not None and key else None
     started = time.perf_counter()
     # tracemalloc instruments Python allocations and can materially slow
@@ -885,11 +901,11 @@ def _run_provider(
     if (
         profile_parses is not None and key and source is None and raw_blocks
         and all(b.doc_id == doc_id and b.block_id.startswith(doc_id + "-") for b in raw_blocks)
-        and key == _same_pdf_key(parser, provider_id, path)
+        and key == _same_pdf_key(parser, provider_id, path, profile)
     ):
         profile_parses[key] = _ProfileParse(sample_index, elapsed_s, raw_blocks)
     converter_observation = {} if source else _converter_runtime_observation(raw_blocks)
-    parse_cache_observation = _parse_cache_runtime_observation(raw_blocks)
+    parse_cache_observation = {} if source else _parse_cache_runtime_observation(raw_blocks)
     normalized_blocks = raw_blocks
     if page_range is not None:
         normalized_blocks = _normalize_page_range_blocks(
@@ -968,7 +984,7 @@ def _sample_report(
     track_python_memory: bool,
     include_table_evidence: bool = False,
     parser_cache: dict[str, Any] | None = None,
-    profile_parses: dict[tuple[str, str, bytes], _ProfileParse] | None = None,
+    profile_parses: dict[_PdfKey, _ProfileParse] | None = None,
 ) -> dict[str, Any]:
     selection_mode = "explicit" if providers else "route_plan"
     media_type = _media_type_for(path)
@@ -2019,7 +2035,7 @@ def build_report(
         # page range from a baseline. Distinct baselines can reference the
         # same full PDF without overriding its profile. Keep repeated trials,
         # page parts and warm/memory benchmarks independent.
-        profile_parses: dict[tuple[str, str, bytes], _ProfileParse] = {}
+        profile_parses: dict[_PdfKey, _ProfileParse] = {}
         shared_paths: set[Path] = set()
         if suite and not (reuse_parser_instances or track_python_memory or default_page_range):
             trials_by_path: dict[Path, list[tuple[str, str]]] = {}
