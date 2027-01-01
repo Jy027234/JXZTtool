@@ -96,3 +96,42 @@ def test_whole_page_ocr_cannot_silently_replace_recovered_native_prose():
     assert not failures
     assert not reconcile_prose(rows, [lines[1], lines[1]], failures)
     assert [f["bbox"] for f in failures] == [list(box) for box, _ in rows]
+
+
+def test_two_tables_preserve_intervening_native_text(tmp_path):
+    pdf = pytest.importorskip("pymupdf")
+    pytest.importorskip("pdfplumber")
+    path = tmp_path / "two-grids.pdf"
+    with pdf.open() as doc:
+        page = doc.new_page(width=400, height=850)
+        for y, text in [(35, "First heading."), (155, "Check between grids."), (286, "Final check.")]:
+            page.insert_text((40, y), text, fontsize=11)
+        for y in (52, 187):
+            for x in (40, 200, 360):
+                page.draw_line((x, y), (x, y + 60))
+            for dy in (0, 30, 60):
+                page.draw_line((40, y + dy), (360, y + dy))
+            for i in range(4):
+                page.insert_text((48 + 160 * (i % 2), y + 20 + 30 * (i // 2)), f"Cell {i}")
+        doc.save(path)
+    blocks = [b for b in _parse(path) if b.type != BlockType.TITLE]
+    assert [b.type.value for b in blocks] == ["paragraph", "table", "paragraph", "table", "paragraph"]
+    assert blocks[2].content.strip() == "Check between grids."
+
+
+def test_native_table_order_requires_exact_paragraph_and_geometry_boundaries():
+    from types import SimpleNamespace
+
+    from parsecore.pdf_page_order import build_page_content_sequence, native_table_breaks
+
+    boxes = [(0, 10, 100, 20), (0, 30, 100, 40)]
+    lines = [dict(text=t, top=y, bottom=y + 5) for t, y in zip("ABC", [1, 22, 42])]
+    text = "A\nB\nC"
+    assert native_table_breaks(text, lines, boxes) == (1, 2)
+    assert not native_table_breaks("A\nX\nC", lines, boxes)
+    assert not native_table_breaks(text, lines, boxes[::-1])
+    assert not native_table_breaks(text, lines, [(0, 10, 100, 23)])
+    assert native_table_breaks("A\n\nB\nC", lines, boxes) == (2, 3)
+    layout = SimpleNamespace(height=500, tables=[SimpleNamespace(bbox=b) for b in boxes])
+    seq = build_page_content_sequence(["A", "B", "C"], page_layout=layout)
+    assert seq[:2] == [("table", 0), ("table", 1)]

@@ -42,7 +42,7 @@ from .ocr_cache import (
     get_default_cache,
     ocr_cache_identity,
 )
-from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence
+from .pdf_page_order import build_page_content_sequence as _build_page_content_sequence, native_table_breaks
 from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-dispute-locations-v15"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-table-positions-v16"
 
 
 def _pdf_ocr_cache_identity(
@@ -2472,7 +2472,12 @@ class PdfTextParser(ParserAdapter):
                 and getattr(page_layout, "figure_text_breaks", None)
                 else {}
             )
+            table_breaks = getattr(page_layout, "table_breaks", ())
+            if table_breaks and (page_text != page_layout.text_without_tables
+                                 or len(table_breaks) != len(page_layout.tables)):
+                table_breaks = ()
             figure_anchors: dict[int, int] = {}
+            table_anchors = ()
             scan_table = next(
                 (table for table in getattr(page_layout, "tables", ())
                  if getattr(table, "scan_grid", False)), None
@@ -2480,20 +2485,21 @@ class PdfTextParser(ParserAdapter):
             if scan_table:
                 # Keep the OCR above and below the table separate, including short labels.
                 paragraphs = [line.strip() for line in page_text.splitlines() if line.strip()]
-            elif figure_breaks:
-                # Keep the usual paragraph processing within each text region.
-                # Running it across the whole page could rejoin text across a figure.
+            elif figure_breaks or table_breaks:
+                # A native table or figure separates two regions even if their
+                # remaining text would otherwise merge into one paragraph.
                 paragraphs: list[str] = []
                 anchors_by_break: dict[int, int] = {}
                 source_lines = page_text.split("\n")
                 first_line = 0
-                for next_line in sorted(set(figure_breaks.values()) | {len(source_lines)}):
+                for next_line in sorted(set(figure_breaks.values()) | set(table_breaks) | {len(source_lines)}):
                     paragraphs.extend(self._page_paragraphs(
                         "\n".join(source_lines[first_line:next_line]),
                         boundary_refiner=boundary_refiner,
                     ))
                     anchors_by_break[next_line] = len(paragraphs)
                     first_line = next_line
+                table_anchors = tuple(anchors_by_break[i] for i in table_breaks)
                 figure_anchors = {
                     index: anchors_by_break[break_at] for index, break_at in figure_breaks.items()
                 }
@@ -2530,6 +2536,7 @@ class PdfTextParser(ParserAdapter):
                 paragraphs,
                 page_layout=page_layout,
                 figure_anchors=figure_anchors,
+                table_anchors=table_anchors,
             )
             if scan_table:
                 # The native proportional anchor does not account for a scan grid
@@ -5406,6 +5413,7 @@ class _PageLayout:
     tables: list[_PdfTable] = _dc_field(default_factory=list)
     figure_regions: list[_FigureRegion] = _dc_field(default_factory=list)
     figure_text_breaks: dict[tuple[float, float, float, float], int] = _dc_field(default_factory=dict)
+    table_breaks: tuple[int, ...] = ()
     column_count_hint: int = 1
     layout_reading_order_applied: bool = False
     layout_reading_order_strategy: str | None = None
@@ -6365,6 +6373,19 @@ def _extract_pdfplumber_layout(
 
             final_text_token_count = _estimate_token_count(text_without_tables)
 
+            table_breaks = ()
+            if (layout_reading_order_enabled and column_count_hint == 1 and not layout_reading_order_applied
+                    and tables and not figure_regions and not ocr_lines and not ocr_fallback_reason
+                    and text_without_tables and not getattr(page, "rotation", 0)):
+                try:
+                    body = _filter_page_excluding_bboxes(page, table_bboxes)
+                    table_breaks = native_table_breaks(
+                        text_without_tables, body.extract_text_lines(return_chars=False), table_bboxes
+                    )
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # Coordinate-aware extraction is optional on older PDF backends.
+                    table_breaks = ()
+
             figure_breaks: dict[tuple[float, float, float, float], int] = {}
             extract_lines = getattr(page, "extract_text_lines", None)
             if (
@@ -6400,6 +6421,7 @@ def _extract_pdfplumber_layout(
                     tables=tables,
                     figure_regions=figure_regions,
                     figure_text_breaks=figure_breaks,
+                    table_breaks=table_breaks,
                     column_count_hint=column_count_hint,
                     layout_reading_order_applied=layout_reading_order_applied,
                     layout_reading_order_strategy=layout_reading_order_strategy,

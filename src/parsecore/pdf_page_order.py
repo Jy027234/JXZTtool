@@ -47,11 +47,38 @@ def figure_text_breaks(
     return breaks if separates_body or surrounds_body else {}
 
 
+def native_table_breaks(text, lines, boxes) -> tuple[int, ...]:
+    """Find the first source line below each table in a single native column."""
+    if not lines or not boxes:
+        return ()
+    values = [str(line["text"]).strip() for line in lines]
+    source = text.split("\n")
+    indices = [i for i, value in enumerate(source) if value.strip()]
+    if values != [source[i].strip() for i in indices]:
+        return ()
+    tops = [float(line["top"]) for line in lines]
+    bottoms = [float(line["bottom"]) for line in lines]
+    if tops != sorted(tops) or any(not (0 <= a < b) for a, b in zip(tops, bottoms)):
+        return ()
+    offsets = []
+    previous_bottom = 0
+    for _, top, _, bottom in boxes:
+        if not previous_bottom <= top < bottom:
+            return ()
+        previous_bottom = bottom
+        after = bisect_left(tops, bottom)
+        if any(y > top for y in bottoms[:after]):
+            return ()  # Inline or overlapping content is not a vertical sequence.
+        offsets.append(indices[after] if after < len(indices) else len(source))
+    return tuple(offsets)
+
+
 def build_page_content_sequence(
     paragraphs: Sequence[str],
     *,
     page_layout: Any | None,
     figure_anchors: Mapping[int, int] | None = None,
+    table_anchors: Sequence[int] = (),
 ) -> list[tuple[str, int]]:
     paragraph_count = len(paragraphs)
     tables = list(getattr(page_layout, "tables", []) or [])
@@ -66,6 +93,8 @@ def build_page_content_sequence(
             top = float(region.bbox[1]) if len(region.bbox) >= 2 else 0.0
             if kind == "image" and figure_anchors is not None and index in figure_anchors:
                 anchor = figure_anchors[index]
+            elif kind == "table" and table_anchors:
+                anchor = table_anchors[index]
             elif height > 0.0:
                 anchor = round((max(0.0, min(top, height)) / height) * paragraph_count)
             else:
