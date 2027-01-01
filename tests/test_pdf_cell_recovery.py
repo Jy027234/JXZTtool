@@ -95,3 +95,47 @@ def test_blank_requires_second_render_and_never_drops_a_disagreement():
         assert bool(table.visual_blanks) is expected
         assert bool(table.unresolved_cells) is not expected
         assert (table.visual_blanks or table.unresolved_cells)[0]["row_index"] == 2
+
+
+def test_frame_requires_both_renders_vector_lines_and_a_matching_image_seam():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from parsecore.pdf_cell_recovery import verify_visual_blanks
+
+    pdf = pytest.importorskip("pymupdf")
+    box = (0, 0, 32, 16)
+    frame = ruled()
+    ImageDraw.Draw(frame).line((0, 2, 127, 2), fill="black")
+    assert inspect_cell(frame, None, 0)["status"] == "ink_present"
+    for variant in ("frame", "dot", "edge_dot", "glyph", "seam", "ruling", "secondary", "conflict"):
+        first = frame.copy()
+        if variant == "dot":
+            ImageDraw.Draw(first).point((22, 18), fill=(254, 254, 254))
+        if variant == "edge_dot":
+            ImageDraw.Draw(first).point((20, 3), fill="black")
+        borders = [(-1, -.5, 33, .5), (-1, 15.5, 33, 16.5),
+                   (-.5, -1, .5, 17), (31.5, -1, 32.5, 17)]
+        paths = [{"type": "f", "rect": pdf.Rect(r), "items": [("re",)]} for r in borders]
+        seam = 20 if variant == "seam" else 25.6
+        text = [{"chars": [(49, 1, (9, 9), (8, 5, 10, 9))]}] if variant == "glyph" else []
+        page = SimpleNamespace(page_number=1, width=32, height=16,
+                               to_image=Mock(return_value=SimpleNamespace(original=first)))
+        source = SimpleNamespace(
+            rect=page, rotation=0, get_texttrace=Mock(return_value=text),
+            get_drawings=Mock(return_value=paths[:-1] if variant == "ruling" else paths),
+            get_image_info=Mock(return_value=[{"bbox": (-20, -10, seam, 24)}]),
+            get_pixmap=Mock(return_value=SimpleNamespace(width=160, height=80, samples=frame.tobytes())),
+        )
+        item = dict(bbox=box, reason="empty_ocr_text", status="edge_or_rule")
+        if variant == "secondary":
+            item["secondary_candidate"] = "0"
+        if variant == "conflict":
+            item["cell_evidence"] = "secondary_conflict"
+        table = SimpleNamespace(visual_blanks=[], unresolved_cells=[item])
+        verify_visual_blanks([source], page, table)
+        assert bool(table.unresolved_cells) == (variant != "frame"), variant
+        assert bool(table.visual_blanks) == (variant == "frame"), variant
+        if table.visual_blanks:
+            assert table.visual_blanks[0]["blank_basis"] == "seamed_vector_frame"

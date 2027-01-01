@@ -167,6 +167,18 @@ def _context_read(source, box, detect):
     ambiguous = len(hits) != 1
     if ambiguous:
         hits = [hit for hit in hits if hit[0].y0 < (rect.y0 + rect.y1)/2 < hit[0].y1]
+    if len(hits) == 2:
+        # Retain neighbouring fragments only as a review hint. A joined
+        # reading never has a verified single-line location.
+        (a, left, ca), (b, right, cb) = sorted(hits, key=lambda hit: hit[0].x0)
+        if (left.strip() and right.strip() and .90 <= min(ca, cb) <= max(ca, cb) <= 1
+                and abs(a.x0 - rect.x0) <= h and abs(b.x1 - rect.x1) <= h
+                and -h/4 <= b.x0 - a.x1 <= 2*h and b.width >= h
+                and (a.width >= h or (a.width >= .15*h and len(left.strip()) <= 2
+                                      and (a & rect).height >= .65*h))
+                and all(abs(part.y0 - rect.y0) <= h/2 and abs(part.y1 - rect.y1) <= h/2
+                        for part in (a, b))):
+            return (left.strip() + " " + right.strip(), min(ca, cb), "split"), None
     if len(hits) != 1:
         return None, None
     found, value, score = hits[0]
@@ -219,6 +231,76 @@ def _aligned(located, box):
     return all(abs(a - edge) <= limit for a, edge, limit in zip(located, box, (h, h/2, h, h/2)))
 
 
+def _extended_band(source, box, dpi):
+    """Follow a clipped row horizontally to a real whitespace boundary."""
+    import numpy as np
+    import pymupdf as pdf
+
+    rect = pdf.Rect(box)
+    h, scale = rect.height, dpi / 72
+    clip = pdf.Rect(0, rect.y0-h, source.rect.width, rect.y1+h)
+    pix = source.get_pixmap(clip=clip, dpi=dpi, colorspace=pdf.csRGB, alpha=False)
+    rgb = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
+    ink = rgb.min(axis=2) < 160
+    bounds = (rect * scale).irect
+    x, right = bounds.x0 - pix.x, bounds.x1 - pix.x
+    y, bottom = bounds.y0 - pix.y, bounds.y1 - pix.y
+    top = end = (y + bottom)//2
+    occupied = ink.any(axis=1)
+    while top and occupied[top]:
+        top -= 1
+    while end < pix.height and occupied[end]:
+        end += 1
+    if (not top or end >= pix.height or not 8 <= end-top+1 <= 180
+            or occupied[y:top].any() or occupied[end:bottom].any()
+            or abs(top+1-y) > bounds.height/3 or abs(end-bottom) > bounds.height/3):
+        return None
+    cols = np.flatnonzero(ink[top:end].any(axis=0))
+    groups = np.split(cols, np.where(np.diff(cols) > 2*(end-top))[0]+1)
+    hits = [g for g in groups if len(g) and g[-1] >= x and g[0] < right]
+    if len(hits) != 1:
+        return None
+    left, stop = int(hits[0][0])-2, int(hits[0][-1])+3
+    if (left < 0 or stop > pix.width or stop-left > min(4096, 90*(end-top))
+            or left > x+2 or stop < right-2 or (left >= x-1 and stop <= right+1)):
+        return None
+    area = ((pix.x+left)/scale, (pix.y+top+1)/scale, (pix.x+stop)/scale, (pix.y+end)/scale)
+    return rgb[top:end+1, left:stop].copy(), area
+
+
+def _extended_candidate(source, issue, engine, secondary, threshold, obstacles):
+    """Review only. Agreement on clipped pixels cannot establish a row."""
+    views = [_extended_band(source, issue["bbox"], dpi) for dpi in (180, 240)]
+    if not all(views):
+        return
+    (first, a), (second, b) = views
+    if any(abs(x-y) > 1 for x, y in zip(a, b)):
+        return
+    box = tuple(fn(v) for fn, v in zip((min, min, max, max), zip(issue["bbox"], a, b)))
+    h = issue["bbox"][3] - issue["bbox"][1]
+    if (box[2] > source.rect.width or box[3] > source.rect.height
+            or issue["bbox"][1]-box[1] > h/2 or box[3]-issue["bbox"][3] > h/2):
+        return
+    issue.update(extended_bbox=box, extended_row_overlap=any(_overlaps(box, t) for t in obstacles),
+                 page_width=source.rect.width, page_height=source.rect.height)
+    primary, _ = engine.text_recognizer([first.copy(), second.copy()])
+    alt = secondary.recognize([first, second])
+    if len(primary) != 2 or len(alt) != 2:
+        return
+    readings = [*primary, *alt]
+    if any(not isinstance(s, str) or not max(.90, threshold) <= float(c) <= 1 for s, c in readings):
+        return
+    text = primary[0][0].strip()
+    if (sum(c.isalnum() for c in text) < 16 or alt[0][0].strip() != text
+            or any(_agreement(text, reading) == "conflict" for reading in readings)):
+        issue["line_detail"] = "extended_row_conflict"
+        return
+    issue.update(candidate=text, candidate_method="extended_row", line_detail="extended_row",
+                 numeric_candidate=any(c.isnumeric() for c in text),
+                 confidence=min(float(c) for _, c in readings),
+                 extended_spacing_only=any(_agreement(text, v) == "spacing_only" for v in readings))
+
+
 def _second_pass(source, issue, engine, secondary, threshold):
     """Return two-model crop agreement and an independently located reading.
 
@@ -247,6 +329,8 @@ def _second_pass(source, issue, engine, secondary, threshold):
             issue.update(candidate=proposal[0], confidence=proposal[1],
                          candidate_method="gap_crop" if crop or alt else "secondary_context")
     text = issue.get("candidate")
+    if context and len(context) == 3 and context[2] == "split":
+        issue["split_context_exact"] = bool(text and text == context[0])
     issue.update(secondary_agreement=_agreement(text, context) if text else "unavailable",
                  secondary_crop_agreement=_agreement(text, alt) if text else "unavailable")
     if not view:
@@ -314,6 +398,12 @@ def recover_missing_lines(page, missed, lines, engine, threshold, *, table_bboxe
             text = issue.get("candidate")
             if not text:
                 issue["line_detail"] = secondary_error or "secondary_unconfirmed"
+                if secondary_error == "clipped_row":
+                    try:
+                        _extended_candidate(source, issue, engine, secondary, threshold,
+                                            (*table_bboxes, *(row["bbox"] for row in (*lines, *recovered))))
+                    except Exception:
+                        pass  # Keep the original warning if optional evidence is missing.
                 continue
             if (any(_overlaps(box, t) for t in table_bboxes)
                     or any(_overlaps(box, row["bbox"]) for row in (*lines, *recovered))):
@@ -334,7 +424,13 @@ def recover_missing_lines(page, missed, lines, engine, threshold, *, table_bboxe
             issue["context_aligned"] = _aligned(located, issue["bbox"])
         if context:
             issue["context_low_confidence"] = context[1] < minimum
-        if secondary_error:
+            full, part = "".join(text.split()), "".join(context[0].split())
+            if (located and not issue["context_aligned"] and len(full)/2 <= len(part) < len(full)
+                    and (full.startswith(part) or full.endswith(part))):
+                issue["partial_context"] = True
+        if issue.get("split_context_exact") or issue.get("partial_context"):
+            issue["line_detail"] = "split_context" if issue.get("split_context_exact") else "partial_context"
+        elif secondary_error:
             issue["line_detail"] = secondary_error
         elif located is None or not context:
             issue["line_detail"] = "context_unconfirmed"

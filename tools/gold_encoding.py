@@ -19,6 +19,24 @@ def encoding_issues(expected: Mapping):
                     yield {"field": field, "index": index}
 
 
+# PdfTextParser synthesizes this description when no caption was found.
+# Extracting a one-page part resets its page number; neither number is text.
+_FIGURE_PLACEHOLDER = re.compile(r"第\s*\d+\s*页图示区域")
+
+
+def anchor_issues(expected: Mapping):
+    """Report unusable labels without exposing source values."""
+    for issue in encoding_issues(expected):
+        yield {"code": "undecoded_anchor", **issue}
+    for field in _ANCHORS:
+        values = expected.get(field)
+        if field == "mustNotBeHeading" or not isinstance(values, list):
+            continue
+        for index, value in enumerate(values, 1):
+            if isinstance(value, str) and _FIGURE_PLACEHOLDER.fullmatch(value.strip()):
+                yield {"code": "generated_figure_anchor", "field": field, "index": index}
+
+
 def draft_encoding_revision(page: Mapping, changes: list[dict]) -> dict:
     """Apply exact, one-based substitutions to a copy. Never transfer approval.
 
@@ -37,7 +55,7 @@ def draft_encoding_revision(page: Mapping, changes: list[dict]) -> dict:
         old, new = change["original_anchor"], change["proposal"]
         if (change.get("page_id") != page["id"] or not isinstance(old, str)
                 or not _UNDECODED.search(old) or not isinstance(new, str) or not new.strip()
-                or _UNDECODED.search(new)
+                or _UNDECODED.search(new) or _FIGURE_PLACEHOLDER.fullmatch(new.strip())
                 or any(unicodedata.category(c) in ("Cc", "Co", "Cn", "Cs") for c in new)):
             raise ValueError("invalid_anchor_revision")
         refs = [{"field": key, "index": i} for key in _ANCHORS

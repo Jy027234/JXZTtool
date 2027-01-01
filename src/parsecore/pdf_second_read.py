@@ -104,3 +104,30 @@ def second_reader(engine):
     if isinstance(path, (str, Path)) and _known_primary(Path(path)):
         return _reader()
     return None
+
+
+def corroborate_cell(evidence, crop, secondary, threshold):
+    """Add review evidence only. Neither reader may fill an unresolved cell."""
+    if secondary is None or evidence.get("status") not in ("candidate", "insufficient_confidence", "conflict"):
+        return
+    from .pdf_cell_recovery import inspect_cell
+
+    def recognize(images):
+        readings = secondary.recognize(images)
+        if len(readings) != len(images):
+            raise ValueError("incomplete cell reading")
+        return readings, 0
+
+    try:
+        other = inspect_cell(crop, recognize, max(.90, threshold))
+    except Exception:
+        evidence["cell_evidence"] = "unavailable"
+        return
+    if other.get("status") != "candidate":
+        evidence["cell_evidence"] = "secondary_conflict" if other.get("status") == "conflict" else "unconfirmed"
+        return
+    evidence.update(secondary_candidate=other["candidate"], secondary_confidence=other["confidence"])
+    if evidence.get("status") == "candidate":
+        evidence["cell_evidence"] = "exact" if evidence["candidate"] == other["candidate"] else "conflict"
+    else:
+        evidence["cell_evidence"] = "secondary_only"

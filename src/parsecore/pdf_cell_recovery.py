@@ -109,10 +109,18 @@ def _proven_grid_rule(source, box, strips, drawings, glyphs):
     return found == 1
 
 
+def _has_cell_reading(item):
+    return (item.get("candidate") or item.get("secondary_candidate")
+            or item.get("cell_evidence") == "secondary_conflict")
+
+
 def verify_visual_blanks(document, page, table):
     """Keep a blank only when both renderers show an empty ruled cell."""
     possible = [x for x in table.unresolved_cells if x.get("status") == "possible_grid_rule"]
-    if not table.visual_blanks and not possible:
+    edges = [x for x in table.unresolved_cells
+             if x.get("status") in {"edge_or_rule", "complex_ink", "insufficient_confidence"}
+             and x.get("reason") == "empty_ocr_text" and not _has_cell_reading(x)]
+    if not table.visual_blanks and not possible and not edges:
         return
     source = None
     if document is not None:
@@ -124,8 +132,8 @@ def verify_visual_blanks(document, page, table):
         except Exception:
             source = None
     accepted = []
-    drawings = glyphs = None
-    for item in [*table.visual_blanks, *possible]:
+    drawings = glyphs = primary = None
+    for item in [*table.visual_blanks, *possible, *edges]:
         status = "secondary_render_unavailable"
         if source is not None:
             try:
@@ -135,6 +143,27 @@ def verify_visual_blanks(document, page, table):
                 image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 second = inspect_cell(image, None, 0)
                 status = second["status"]
+                if (status == "ink_present" and item.get("status") != "possible_grid_rule"
+                        and item.get("reason") == "empty_ocr_text" and not _has_cell_reading(item)):
+                    profile = _edge_profile(image)
+                    if profile and page.width * page.height * 25 <= 16_000_000:
+                        if primary is None:
+                            primary = page.to_image(resolution=360).original
+                        sx, sy = primary.width / page.width, primary.height / page.height
+                        l, t, r, b = item["bbox"]
+                        first = _edge_profile(primary.crop((
+                            round(l * sx), round(t * sy), round(r * sx), round(b * sy)
+                        )))
+                        if first:
+                            if drawings is None:
+                                drawings = source.get_drawings()
+                                glyphs = [c[3] for tr in source.get_texttrace() for c in tr["chars"] if c[0] != 32]
+                            if _seamed_frame(source, item["bbox"], (first, profile), drawings, glyphs):
+                                accepted.append(dict(item, status="visually_empty", independent_render=True,
+                                                     blank_basis="seamed_vector_frame"))
+                                if item in edges:
+                                    table.unresolved_cells.remove(item)
+                                continue
                 if item.get("status") == "possible_grid_rule" and status == "possible_grid_rule":
                     if drawings is None:
                         drawings = source.get_drawings()
@@ -145,10 +174,85 @@ def verify_visual_blanks(document, page, table):
                         table.unresolved_cells.remove(item)
             except Exception:
                 status = "secondary_render_failed"
-        if item.get("status") == "possible_grid_rule":
+        if item.get("status") == "possible_grid_rule" or item in edges:
             continue
         if status == "visually_empty":
             accepted.append(dict(item, independent_render=True))
         else:
             table.unresolved_cells.append(dict(item, status=status))
     table.visual_blanks = accepted
+
+
+def _edge_profile(image):
+    """Describe a rectangular frame, allowing one step at an image seam."""
+    import numpy as np
+
+    mask = np.asarray(image.convert("RGB")).min(axis=2) < 255
+    if min(mask.shape) < 60:
+        return None
+    frame = np.zeros_like(mask)
+    sides = []
+    # Reconstruct every pixel, including corners. No noise threshold: an
+    # isolated dot even next to the border must survive the comparison.
+    for a, b in ((mask, frame), (mask[::-1], frame[::-1]),
+                 (mask.T, frame.T), (mask.T[::-1], frame.T[::-1])):
+        depth = a[:6, 6:-6].sum(axis=0)
+        changes = np.flatnonzero(np.diff(depth))
+        if len(changes) > 1:
+            return None
+        seam = None
+        if len(changes):
+            j = int(changes[0]) + 1
+            thicker = j if depth[0] > depth[-1] else len(depth) - j
+            if thicker < .75 * len(depth):
+                return None
+            seam = (6 + j) / a.shape[1]
+        depths = np.pad(depth, 6, mode="edge")
+        b[:6] |= np.arange(6)[:, None] < depths
+        sides.append((int(depth.max()), seam))
+    if not np.array_equal(frame, mask) or sum(bool(d) for d, _ in sides) < 3:
+        return None
+    return sides
+
+
+def _seamed_frame(source, box, profiles, drawings, glyphs):
+    """Prove the entire ink is a ruled frame interrupted by a raster seam."""
+    import pymupdf as pdf
+
+    rect = pdf.Rect(box)
+    if any(rect.intersects(g) for g in glyphs):
+        return False
+    images = [pdf.Rect(i["bbox"]) for i in source.get_image_info() if rect.intersects(i["bbox"])]
+    if not images or any(i.height < rect.height or i.width < rect.width for i in images):
+        return False
+    rules = set()
+    for path in drawings:
+        r = path["rect"]
+        if not rect.intersects(r):
+            continue
+        if path["type"] != "f" or len(path["items"]) != 1 or path["items"][0][0] != "re":
+            return False
+        if r.width >= rect.width and 0 < r.height <= 2:
+            center, edges, base = (r.y0 + r.y1) / 2, (rect.y0, rect.y1), 0
+        elif r.height >= rect.height and 0 < r.width <= 2:
+            center, edges, base = (r.x0 + r.x1) / 2, (rect.x0, rect.x1), 2
+        else:
+            return False
+        side = min(range(2), key=lambda j: abs(center - edges[j]))
+        if abs(center - edges[side]) > .6:
+            return False
+        rules.add(base + side)
+    saw_seam = False
+    for profile in profiles:
+        if {i for i, (depth, _) in enumerate(profile) if depth} != rules:
+            return False
+        for side, (_, seam) in enumerate(profile):
+            if seam is None:
+                continue
+            saw_seam = True
+            x_edge = side < 2
+            pos = rect.x0 + seam * rect.width if x_edge else rect.y0 + seam * rect.height
+            if not any(abs(pos - edge) <= .5 for i in images
+                       for edge in ((i.x0, i.x1) if x_edge else (i.y0, i.y1))):
+                return False
+    return saw_seam

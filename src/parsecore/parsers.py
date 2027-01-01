@@ -50,7 +50,7 @@ from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
 from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
 from .pdf_missing_lines import find_missing_lines, recover_missing_lines
 from .pdf_numeric_review import review_numeric_lines
-from .pdf_second_read import second_read_identity, second_reader
+from .pdf_second_read import corroborate_cell, second_read_identity, second_reader
 from .pdf_ocr_conflicts import group_fragment_evidence, mark_body_conflicts
 from .pdf_table_structure import is_indented_prose, reconcile_prose
 from .pdf_scan_layout import column_groups, grid_cells, ruled_grid
@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-independent-reading-v14"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-dispute-locations-v15"
 
 
 def _pdf_ocr_cache_identity(
@@ -1840,10 +1840,9 @@ class PdfTextParser(ParserAdapter):
                             sx, sy = high_res.width / page.width, high_res.height / page.height
                             bounds = (round(left * sx), round(y0 * sy),
                                       round(right * sx), round(y1 * sy))
-                            evidence.update(inspect_cell(
-                                high_res.crop(bounds), engine.text_recognizer,
-                                self._ocr_confidence_threshold,
-                            ))
+                            crop = high_res.crop(bounds)
+                            evidence.update(inspect_cell(crop, engine.text_recognizer, self._ocr_confidence_threshold))
+                            corroborate_cell(evidence, crop, second_reader(engine), self._ocr_confidence_threshold)
                     except Exception:
                         evidence["status"] = "cell_recheck_failed"
                 if evidence.get("status") == "visually_empty":

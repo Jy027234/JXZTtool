@@ -53,3 +53,24 @@ def test_draft_corrects_all_exact_occurrences_and_revokes_approval():
     with pytest.raises(ValueError):
         draft_encoding_revision(draft, [change])
     assert page["review"] and page["expected"]["anchors"][1] == old
+
+
+def test_generated_page_descriptions_cannot_be_body_or_critical_anchors(tmp_path):
+    from tools.gold_encoding import anchor_issues
+
+    generic = "第 17 页图示区域"
+    expected = {"anchors": [generic], "orderedAnchors": ["第17页图示区域"], "criticalTokens": [generic],
+                "blockKinds": ["image"], "tableAnchors": [], "mustNotBeHeading": [generic]}
+    assert len(list(anchor_issues(expected))) == 3
+    assert not list(anchor_issues({"anchors": ["请核对第 17 页图示区域", "Figure 12"]}))
+    page = dict(id="p", page_number=1, document_id="d", expected=expected, review_status="approved",
+                review=dict(reviewer="test", reviewed_at="2027-01-01", source_screenshot="a", notes="done"))
+    provider = dict(provider_id="local", status="done", gold_evidence=[
+        dict(provider_id="local", source_kind="local", kind="image", text=generic, position=1, page_number=1)])
+    result = score_page(page=page, provider=provider, baseline_elapsed_s=1, approved_provider_ids={"local"})
+    assert result["status"] == "blocked" and result["vetoes"] == ["generated_figure_anchor"]
+    path = tmp_path / "labels.json"
+    path.write_text(json.dumps({"pages": [page]}), encoding="utf8")
+    status = validate_review_queue(queue_path=path, minimum_approved_pages=1)
+    assert status["status"] == "invalid" and len(status["errors"]) == 3
+    assert generic not in str(status)

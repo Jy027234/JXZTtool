@@ -30,7 +30,8 @@ def test_review_is_pinned_itemized_and_audited(client):
     old = create(client, "published")
     body = Block("b", "synthetic", BlockType.PARAGRAPH, "body", {
         "page": 2, "lines": [{"line_id": "l1", "review_reason": "ocr_numeric_conflict",
-                              "review_candidate": "private", "bbox": [10, 20, 30, 40]}]})
+                              "review_candidate": "private", "bbox": [10, 20, 30, 40],
+                              "review_bbox": [11, 23, 15, 35], "numeric_detail": "original_to_candidate"}]})
     table = Block("t", "synthetic", BlockType.TABLE, "table", {
         "page": 3, "table_index": 1, "ocr_unresolved_cells": [{"row_index": 0, "col_index": 0}]})
     artifacts = RunArtifacts(
@@ -45,6 +46,8 @@ def test_review_is_pinned_itemized_and_audited(client):
     items = preview["review_items"]
     assert len(items) == 2
     assert items[0]["bbox"] == [10, 20, 30, 40]
+    assert items[0]["review_bbox"] == [11, 23, 15, 35]
+    assert items[0]["numeric_detail"] == "original_to_candidate"
     accepted = [dict(item_id=i["item_id"], decision="accept_as_is", reason="verified") for i in items]
     params = dict(parse_run_id=rid, publication_generation=1, reviewer="test", reason="confirmed")
     route = URL + "/publication/publish"

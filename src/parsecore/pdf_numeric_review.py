@@ -79,29 +79,59 @@ def _compare(source, box, line, recognize, threshold, pdf):
     _mark_disagreement(line, _compact(line["text"]), readings)
 
 
-def _glyph_context(image, count, index):
+def _glyph_context(image, count, index, origin, scale):
     """Return a short context and the same crop with just the disputed ink erased."""
     import cv2
     import numpy as np
 
+    # Require the same number of distinct, unclipped bands in the dark
+    # cores and the midtones. Preserve the pixmap origin (rounded outwards
+    # by MuPDF) when mapping ink coordinates back into PDF points.
+    dark = image.max(axis=2)
+    bounds = []
+    for cut in (96, 128):
+        ink = dark < cut
+        if ink[[0, -1], :].any() or ink[:, [0, -1]].any():
+            return None
+        edges = np.flatnonzero(np.diff(np.r_[False, ink.any(axis=0), False]))
+        if len(edges) != 2 * count:
+            return None
+        bands = edges.reshape(-1, 2)
+        a, b = bands[index]
+        rows = np.flatnonzero(ink[:, a:b].any(axis=1))
+        bounds.append((np.array([a, rows[0], b, rows[-1] + 1]) + origin) / scale)
+    # Keep the original adaptive crop for the masked read when it follows
+    # the same bands. Faint connecting ink may otherwise merge two glyphs.
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
-    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
-    # Reject clipped margins and merged/split glyphs. This projection is only
-    # a probe for context sensitivity, never proof of a character's identity.
-    if ink[[0, -1], :].any() or ink[:, [0, -1]].any():
-        return None
-    edges = np.flatnonzero(np.diff(np.r_[False, ink.any(axis=0), False]))
-    if len(edges) != 2 * count:
-        return None
-    bands = edges.reshape(-1, 2)
+    _, adaptive = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    edges = np.flatnonzero(np.diff(np.r_[False, adaptive.any(axis=0), False]))
+    if (len(edges) == 2 * count and not adaptive[[0, -1], :].any()
+            and not adaptive[:, [0, -1]].any()
+            and np.max(np.abs(edges.reshape(-1, 2) - bands)) <= 2):
+        bands = edges.reshape(-1, 2)
+        a, b = bands[index]
     start = bands[max(0, index - 2), 0]
     end = bands[min(count - 1, index + 2), 1]
-    a, b = bands[index]
-    pad = max(1, len(gray) // 10)
+    pad = max(1, len(image) // 10)
     local = np.pad(image[:, start:end], ((0, 0), (pad, pad), (0, 0)), constant_values=255)
     masked = local.copy()
     masked[:, pad + a - start:pad + b - start] = 255
-    return local, masked
+    return local, masked, bounds
+
+
+def _focus_box(views):
+    """Show only a stable target, never an interpolated character position."""
+    import numpy as np
+
+    boxes = np.array([box for _, _, pair in views for box in pair])
+    first, last = boxes.min(axis=0), boxes.max(axis=0)
+    size = last[2:] - first[:2]
+    overlap = first[2:] - last[:2]
+    # A thin vertical stroke may span just two pixels at 216 dpi. Require
+    # shared ink extent in both axes and at most half a point of edge drift.
+    if (size < .5).any() or (overlap < .30 * size).any() or (last - first > .50).any():
+        return None
+    return [*first[:2].tolist(), *last[2:].tolist()]
 
 
 def _strong_reads(secondary, images, threshold):
@@ -135,24 +165,33 @@ def _independent_evidence(source, line, secondary, threshold, pdf):
         offsets = [i for i, c in enumerate(line["text"]) if not c.isspace()]
         line["numeric_character_index"] = offsets[index]
     line["numeric_evidence"] = "secondary_inconclusive"
-    images = []
+    line["numeric_detail"] = "line_unconfirmed" if single else "multiple_edits"
+    images, views = [], []
     for dpi in (216, 288, 360):
         pix = source.get_pixmap(clip=box, dpi=dpi, alpha=False, colorspace=pdf.csRGB)
-        images.append(np.asarray(pix.pil_image()))
+        image = np.asarray(pix.pil_image())
+        images.append(image)
+        if single and original.isascii() and candidate.isascii():
+            view = _glyph_context(image, len(original), index, (pix.x, pix.y) * 2, dpi / 72)
+            if view is not None:
+                views.append(view)
+    if len(views) == len(images):
+        focus = _focus_box(views)
+        if focus and box.contains(pdf.Rect(focus)):
+            line["review_bbox"] = focus
     full = _strong_reads(secondary, images, threshold)
     if not full or len(set(full)) != 1 or full[0] not in (original, candidate):
         return
     side = "original" if full[0] == original else "candidate"
     line["numeric_evidence"] = f"secondary_{side}_line"
-    if not single or len(original) <= 5 or not (original.isascii() and candidate.isascii()):
+    if not single:
+        return
+    if "review_bbox" not in line or len(original) <= 5:
+        line["numeric_detail"] = "glyph_unaligned"
         return
 
-    probes = []
-    for image in images[:2]:
-        pair = _glyph_context(image, len(original), index)
-        if pair is None:
-            return
-        probes.extend(pair)
+    line["numeric_detail"] = "mask_unconfirmed"
+    probes = [crop for local, masked, _ in views[:2] for crop in (local, masked)]
     context = _strong_reads(secondary, probes, threshold)
     if not context:
         return
@@ -162,8 +201,14 @@ def _independent_evidence(source, line, secondary, threshold, pdf):
         return
     if context[0] == context[2] == full[0][start:end]:
         line["numeric_evidence"] = f"secondary_{side}_glyph"
+        line["numeric_detail"] = "glyph_supported"
     else:
         line["numeric_evidence"] = "secondary_context_conflict"
+        other = candidate if side == "original" else original
+        if context[0] == context[2] == other[start:end]:
+            line["numeric_detail"] = "original_to_candidate" if side == "original" else "candidate_to_original"
+        else:
+            line["numeric_detail"] = "local_disagreement"
 
 
 def review_numeric_lines(page, lines, recognize, threshold, *, document=None, secondary=None):
@@ -186,6 +231,8 @@ def review_numeric_lines(page, lines, recognize, threshold, *, document=None, se
             continue
         reason = line.get("review_reason")
         if reason == "ocr_numeric_conflict":
+            line.pop("review_bbox", None)
+            line.pop("numeric_detail", None)
             line.pop("numeric_evidence", None)
             line.pop("numeric_character_index", None)
             line.pop("numeric_native_verified", None)

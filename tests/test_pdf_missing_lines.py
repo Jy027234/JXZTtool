@@ -319,3 +319,68 @@ def test_gap_rescan_includes_cut_ink_but_never_crosses_a_row(case):
             pixels, expanded = result
             assert expanded[1] < box[1] and expanded[3] > box[3]
             assert pixels[[0, -1]].min() >= 160
+
+
+@pytest.mark.parametrize("case", ["complete", "spacing", "character", "other_column", "adjacent", "low"])
+def test_horizontal_extension_keeps_review_and_requires_two_models_at_two_scales(case):
+    pdf = pytest.importorskip("pymupdf")
+    text = "Synthetic technical row with a clipped ending"
+    box = (70, 60, 220, 72)
+    issue = dict(bbox=box, region_reason="missed_ocr_line")
+    pending = [issue]
+
+    class Secondary:
+        def recognize(self, crops):
+            changed = text.replace(" ", "") if case == "spacing" else text
+            return [(text, .97), (changed + ("s" if case == "character" else ""), .70 if case == "low" else .94)]
+
+        def __call__(self, image):
+            return []
+
+    def primary(crops):
+        return [(text, .96) for _ in crops], 0
+
+    engine = RapidOcrEngineAdapter(SimpleNamespace(text_recognizer=primary))
+    page = SimpleNamespace(width=360, height=180, page_number=1)
+    lines = [{"bbox": (245, 59, 282, 75)}] if case == "adjacent" else []
+    with pdf.open() as doc:
+        source = doc.new_page(width=360, height=180)
+        for x in range(71, 280, 5):
+            if case == "other_column" and 185 <= x < 215:
+                continue
+            source.draw_rect((x, 61, x+2, 71), color=None, fill=(0, 0, 0))
+        assert recover_missing_lines(page, pending, lines, engine, .5, document=doc, secondary=Secondary()) == ([], [])
+    assert pending == [issue] and issue["bbox"] == box
+    if case in ("low", "other_column", "character"):
+        assert "candidate" not in issue
+        if case == "character":
+            assert issue["line_detail"] == "extended_row_conflict"
+    else:
+        assert issue["candidate"] == text and issue["line_detail"] == "extended_row"
+        assert issue["extended_row_overlap"] == (case == "adjacent")
+        assert issue["extended_spacing_only"] == (case == "spacing")
+        assert issue["extended_bbox"][2] > box[2]
+        assert issue["page_width"] == 360 and issue["page_height"] == 180
+
+
+@pytest.mark.parametrize("case", ["split", "overlap", "low", "other_row"])
+def test_split_context_is_review_only_even_when_reassembled_text_matches(case):
+    pdf = pytest.importorskip("pymupdf")
+    box = (80, 60, 210, 75)
+
+    def detect(image):
+        x = 180 if case == "overlap" else 305
+        y = 235 if case == "other_row" else 200
+        return [
+            ([[x, y], [533, y], [533, 250], [x, 250]], "synthetic row", .7 if case == "low" else .95),
+            ([[100, 200], [300, 200], [300, 250], [100, 250]], "Example", .98),
+        ]
+
+    with pdf.open() as doc:
+        page = doc.new_page(width=360, height=180)
+        reading, located = pdf_missing_lines._context_read(page, box, detect)
+    assert located is None
+    if case == "split":
+        assert reading == ("Example synthetic row", .95, "split")
+    else:
+        assert not reading or len(reading) == 2

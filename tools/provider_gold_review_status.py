@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 if __package__:
-    from .gold_encoding import encoding_issues
+    from .gold_encoding import anchor_issues
 else:  # Direct CLI execution from tools/.
-    from gold_encoding import encoding_issues
+    from gold_encoding import anchor_issues
 
 
 SCHEMA_VERSION = "2026-07-provider-gold-review-status"
@@ -142,8 +142,8 @@ def validate_review_queue(
         if status != "approved":
             continue
 
-        for issue in encoding_issues(expected):
-            add_error(page_id, "undecoded_anchor", **issue)
+        for issue in anchor_issues(expected):
+            add_error(page_id, **issue)
         for key in _REVIEW_FIELDS:
             value = str(review.get(key) or "").strip()
             if not value or (key == "notes" and value == _PLACEHOLDER_NOTE):

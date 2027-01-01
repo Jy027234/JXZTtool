@@ -14,20 +14,45 @@ _IMAGE_DETAILS = ("image_without_line", "image_uncovered_ink", "outside_image_in
 _LINE_REASONS = ("ocr_numeric_conflict", "ocr_text_conflict", "native_ocr_conflict", "ocr_unconfirmed_fragment")
 
 
+def _finite(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _rectangle(box):
+    return (isinstance(box, (list, tuple)) and len(box) == 4 and all(map(_finite, box))
+            and box[0] < box[2] and box[1] < box[3])
+
+
 def _review_hints(item, evidence):
     if item.get("region_reason") == "image_overlap" and evidence.get("image_detail") in _IMAGE_DETAILS:
         item["image_detail"] = evidence["image_detail"]
+    if "image_detail" in item or item["code"] == "ocr_numeric_conflict":
         focus, box = evidence.get("review_bbox"), evidence.get("bbox")
-        if (all(isinstance(b, (list, tuple)) and len(b) == 4 and all(
-                type(x) in (int, float) and math.isfinite(x) for x in b) for b in (focus, box))
+        if (_rectangle(focus) and _rectangle(box)
                 and all(box[i] <= focus[i] < focus[i+2] <= box[i+2] for i in (0, 1))):
             item["review_bbox"] = list(focus)
+    if item["code"] == "ocr_unresolved_cell":
+        if evidence.get("status") in (
+            "candidate", "insufficient_confidence", "conflict", "edge_or_rule", "complex_ink", "ink_present",
+            "possible_grid_rule", "cell_recheck_failed", "secondary_render_failed", "secondary_render_unavailable",
+            "insufficient_resolution",
+        ):
+            item["cell_detail"] = evidence["status"]
+        if evidence.get("cell_evidence") in (
+            "exact", "conflict", "secondary_conflict", "secondary_only", "unconfirmed", "unavailable",
+        ):
+            item["cell_evidence"] = evidence["cell_evidence"]
     if item["code"] == "ocr_numeric_conflict":
         if evidence.get("numeric_evidence") in (
             "secondary_original_glyph", "secondary_candidate_glyph", "secondary_original_line",
             "secondary_candidate_line", "secondary_inconclusive", "secondary_context_conflict",
         ):
             item["numeric_evidence"] = evidence["numeric_evidence"]
+        if evidence.get("numeric_detail") in (
+            "original_to_candidate", "candidate_to_original", "local_disagreement",
+            "mask_unconfirmed", "glyph_unaligned", "line_unconfirmed", "multiple_edits", "glyph_supported",
+        ):
+            item["numeric_detail"] = evidence["numeric_detail"]
         index = evidence.get("numeric_character_index")
         text = evidence.get("text")
         if type(index) is int and isinstance(text, str) and 0 <= index < len(text):
@@ -36,13 +61,23 @@ def _review_hints(item, evidence):
         if evidence.get("line_detail") in (
             "context_conflict", "crop_conflict", "numeric_unverified", "image_overlap",
             "context_unconfirmed", "unverified_render", "duplicate_text", "non_prose",
+            "split_context", "partial_context", "extended_row", "extended_row_conflict",
             "secondary_conflict", "secondary_unconfirmed", "clipped_row", "context_misaligned",
         ):
             item["line_detail"] = evidence["line_detail"]
         for key in ("crop_agreement", "context_agreement", "secondary_agreement", "secondary_crop_agreement"):
             if evidence.get(key) in ("exact", "spacing_only", "conflict", "unavailable"):
                 item[key] = evidence[key]
-        for key in ("context_located", "context_aligned", "context_low_confidence", "numeric_candidate",
+        box, extended = evidence.get("bbox"), evidence.get("extended_bbox")
+        width, height = evidence.get("page_width"), evidence.get("page_height")
+        if (_rectangle(box) and _rectangle(extended) and _finite(width) and _finite(height)
+                and 0 < width <= 1440 and 0 < height <= 1440 and width * height <= 900_000
+                and 0 <= extended[0] <= box[0] < box[2] <= extended[2] <= width
+                and 0 <= extended[1] <= box[1] < box[3] <= extended[3] <= height
+                and max(box[1] - extended[1], extended[3] - box[3]) <= (box[3] - box[1]) / 2):
+            item["extended_bbox"] = list(extended)
+        for key in ("split_context_exact", "partial_context", "extended_row_overlap", "extended_spacing_only",
+                    "context_located", "context_aligned", "context_low_confidence", "numeric_candidate",
                     "secondary_located", "secondary_aligned", "secondary_low_confidence"):
             if type(evidence.get(key)) is bool:
                 item[key] = evidence[key]

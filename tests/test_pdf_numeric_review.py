@@ -114,6 +114,7 @@ def test_verified_reconciliation_requires_an_exact_paragraph_mapping():
 @contextmanager
 def _bands(*, clipped=False):
     """Ten synthetic ink bands at known locations. Only the recognition output is mocked."""
+    pytest.importorskip("cv2")
     with pdf.open() as doc:
         page = doc.new_page(width=250, height=140)
         for i in range(10):
@@ -132,14 +133,17 @@ def _bands(*, clipped=False):
 def test_secondary_locates_disagreement_but_never_settles_it(full, local, expected):
     from parsecore.parsers import _apply_verified_numbers
 
-    pytest.importorskip("cv2")
     line = _conflict(text="123 8456789", review_candidate="123B456789")
     reader = Mock()
     reader.recognize.side_effect = [[(full, .96)] * 3, [(local, .96), ("2345", .96)] * 2]
     with _bands() as (page, doc):
         before = line.copy()
         review_numeric_lines(page, [line], None, .5, document=doc, secondary=reader)
-    assert line == dict(before, numeric_character_index=4, numeric_evidence=expected)
+    detail = "glyph_supported"
+    if expected == "secondary_context_conflict":
+        detail = "original_to_candidate" if full == "1238456789" else "candidate_to_original"
+    assert line == dict(before, numeric_character_index=4, numeric_evidence=expected,
+                        numeric_detail=detail, review_bbox=[38, 31, 42, 42])
     assert _apply_verified_numbers(before["text"], [line]) == before["text"]
     probes = reader.recognize.call_args.args[0]
     for unmasked, masked in zip(probes[::2], probes[1::2]):
@@ -158,19 +162,22 @@ def test_no_majority_or_digit_only_agreement_from_secondary(values):
     with _bands() as (page, doc):
         line = _conflict()
         review_numeric_lines(page, [line], None, .5, document=doc, secondary=reader)
-    assert line == _conflict(numeric_evidence="secondary_inconclusive", numeric_character_index=0)
+    assert line == _conflict(numeric_evidence="secondary_inconclusive", numeric_character_index=0,
+                             numeric_detail="line_unconfirmed", review_bbox=[20, 31, 24, 42])
     reader.recognize.assert_called_once()
 
 
 @pytest.mark.parametrize("clipped", [False, True])
 def test_clipping_or_hallucination_after_masking_cannot_confirm_a_glyph(clipped):
-    pytest.importorskip("cv2")
     reader = Mock()
     reader.recognize.side_effect = [[("8123456789", .99)] * 3, [("812", .99)] * 4]
     with _bands(clipped=clipped) as (page, doc):
         line = _conflict()
         review_numeric_lines(page, [line], None, .5, document=doc, secondary=reader)
-    assert line == _conflict(numeric_evidence="secondary_original_line", numeric_character_index=0)
+    extra = {"numeric_detail": "glyph_unaligned"} if clipped else {
+        "numeric_detail": "mask_unconfirmed", "review_bbox": [20, 31, 24, 42],
+    }
+    assert line == _conflict(numeric_evidence="secondary_original_line", numeric_character_index=0, **extra)
     assert reader.recognize.call_count == (1 if clipped else 2)
 
 
@@ -184,8 +191,10 @@ def test_new_disagreement_gets_same_evidence_and_ambiguous_edits_get_no_index():
         untouched = _line(review_reason="ocr_text_conflict")
         review_numeric_lines(page, [new, ambiguous, untouched], primary, .5,
                              document=doc, secondary=reader)
-    assert new == _conflict(numeric_character_index=0, numeric_evidence="secondary_original_line")
-    assert ambiguous == _conflict(review_candidate="123456789", numeric_evidence="secondary_original_line")
+    assert new == _conflict(numeric_character_index=0, numeric_evidence="secondary_original_line",
+                            numeric_detail="glyph_unaligned")
+    assert ambiguous == _conflict(review_candidate="123456789", numeric_evidence="secondary_original_line",
+                                  numeric_detail="multiple_edits")
     assert untouched == _line(review_reason="ocr_text_conflict")
     assert reader.recognize.call_count == 2
 
@@ -201,7 +210,8 @@ def test_secondary_failure_does_not_undo_existing_review_or_override_native_evid
     with _bands() as (page, doc):
         line = _conflict(numeric_evidence="secondary_candidate_glyph")
         review_numeric_lines(page, [line], None, .5, document=doc, secondary=reader)
-        assert line == _conflict(numeric_evidence="secondary_inconclusive", numeric_character_index=0)
+        assert line == _conflict(numeric_evidence="secondary_inconclusive", numeric_character_index=0,
+                             numeric_detail="line_unconfirmed", review_bbox=[20, 31, 24, 42])
 
 
 def test_secondary_checks_are_bounded_and_ignore_unusable_regions():
@@ -213,3 +223,29 @@ def test_secondary_checks_are_bounded_and_ignore_unusable_regions():
         assert reader.recognize.call_count == 7
         assert lines[0] == _conflict(bbox=(-1, 10, 80, 24))
         assert lines[-1] == _conflict()
+
+
+def test_local_mismatch_is_distinct_from_an_exact_reversal():
+    reader = Mock()
+    reader.recognize.side_effect = [[("8123456789", .99)] * 3,
+                                    [("B12", .98), ("12", .98), ("812", .99), ("12", .99)]]
+    with _bands() as (page, doc):
+        line = _conflict(bbox=(18.2, 27.4, 83.8, 44.5))
+        review_numeric_lines(page, [line], None, .5, document=doc, secondary=reader)
+        assert line["numeric_detail"] == "local_disagreement"
+        assert line["review_bbox"] == [20, 31, 24, 42]
+        assert line["review_reason"] == "ocr_numeric_conflict"
+        review_numeric_lines(page, [line], None, .5, document=doc)
+        assert line == _conflict(bbox=(18.2, 27.4, 83.8, 44.5))
+
+
+def test_displaced_or_threshold_sensitive_bands_do_not_create_a_focus():
+    from parsecore.pdf_numeric_review import _focus_box
+
+    def view(a, b):
+        return None, None, [a, b]
+
+    anchor = [20, 31, 24, 42]
+    stable = view(anchor, anchor)
+    assert _focus_box([stable, stable, view(anchor, [21, 31, 24, 42])]) is None
+    assert _focus_box([stable, stable, view([28, 31, 32, 42], [28, 31, 32, 42])]) is None

@@ -113,6 +113,11 @@ def test_build_ai_review_records_explicit_nonhuman_scope(tmp_path: Path) -> None
     assert queue_out["pages"][0]["expected"]["anchors"] == ["Title", "Body"]
 
     corrupt = evaluation.read_text(encoding="utf-8").replace("Body", "(cid:777)")
+    generated = evaluation.read_text(encoding="utf-8").replace("Body", "第 1 页图示区域")
+    evaluation.write_text(generated, encoding="utf-8")
+    refused, audit = build_ai_review(queue_path=queue, manifest_path=manifest, evaluation_path=evaluation)
+    assert audit["status"] == "failed" and audit["errors"][0]["code"] == "generated_figure_anchor"
+    assert refused["pages"][0]["review_status"] == "pending"
     evaluation.write_text(corrupt, encoding="utf-8")
     refused, audit = build_ai_review(queue_path=queue, manifest_path=manifest, evaluation_path=evaluation)
     assert audit["status"] == "failed" and audit["errors"][0]["code"] == "undecoded_anchor"
