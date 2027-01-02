@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-verified-clipping-v17"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-cell-reading-order-v18"
 
 
 def _pdf_ocr_cache_identity(
@@ -1816,6 +1816,7 @@ class PdfTextParser(ParserAdapter):
                         confidence_threshold=self._ocr_confidence_threshold, column_count_hint=1,
                         merge_line_gap_ratio=self._ocr_merge_line_gap_ratio, timings=timings,
                         origin=(left, y0), source_width=right - left, source_height=y1 - y0,
+                        table_cell=True,
                     )
                     records = timings.ocr_lines
             text = " ".join(line["text"] for line in records)
@@ -6934,6 +6935,7 @@ def _ocr_stage_lines_from_image(
     merge_line_gap_ratio: float,
     timings: _OcrStageTimings,
     full_pdf_page: bool = False,
+    table_cell: bool = False,
     origin: tuple[float, float] = (0.0, 0.0),
     source_width: float | None = None,
     source_height: float | None = None,
@@ -7004,6 +7006,8 @@ def _ocr_stage_lines_from_image(
         column_count_hint=column_count_hint,
         page_width=float(rendered.width),
     )
+    if table_cell:
+        lines = _order_cell_words(lines)
     line_groups = _group_ocr_line_groups(
         lines,
         merge_line_gap_ratio=merge_line_gap_ratio,
@@ -8118,6 +8122,41 @@ def _collect_ocr_lines(
 
     lines.sort(key=lambda item: (item.column_index, item.bbox[1], item.bbox[0]))
     return lines
+
+
+def _order_cell_words(lines: list[_OcrLine]) -> list[_OcrLine]:
+    """Restore left-to-right word order inside one horizontal cell crop."""
+    if len(lines) < 2 or any(
+        unicodedata.bidirectional(ch) in {"R", "AL", "RLO", "RLE", "RLI"}
+        for line in lines for ch in line.text
+    ):
+        return lines
+    result = []
+    start = 0
+    while start < len(lines):
+        # Input is top-sorted. Anchor on the first box, so a succession of
+        # slightly lower words cannot join the next baseline.
+        _, top, _, bottom = lines[start].bbox
+        height = bottom - top
+        end = start + 1
+        while end < len(lines):
+            _, y, _, b = lines[end].bbox
+            if not (0 < height and 0.5 * height <= b - y <= 2 * height
+                    and min(b, bottom) - y >= 0.7 * min(height, b - y)
+                    and abs((y + b) - (top + bottom)) <= 0.7 * height):
+                break
+            end += 1
+        row = sorted(lines[start:end], key=lambda item: item.bbox[0])
+        # Overprinted or stacked boxes have no unambiguous horizontal order.
+        for left, right in zip(row, row[1:]):
+            a, b = left.bbox, right.bbox
+            width = min(a[2] - a[0], b[2] - b[0])
+            if width <= 0 or a[2] - b[0] > 0.25 * width:
+                row = lines[start:end]
+                break
+        result.extend(row)
+        start = end
+    return result
 
 
 def _group_ocr_line_groups(

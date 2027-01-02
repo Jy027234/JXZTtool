@@ -178,3 +178,29 @@ def test_table_recovery_obeys_ocr_opt_out_and_never_requests_remote_cells(option
     table = _native_table(engine, **options)
     engine.assert_not_called()
     assert table.metadata["cells"][0][1] == "(cid:22)"
+
+
+def test_native_cell_words_follow_rows_before_assigning_line_ids():
+    engine = Mock(side_effect=[
+        ([_box(140, 8, "right"), _box(10, 10, "left"),
+          _box(130, 32, "version"), _box(10, 35, "next")], []),
+        ([_box(10, 8, "separate")], []), ([], []),
+    ])
+    table = _native_table(engine)
+    assert table.metadata["cells"][0][1] == "left right next version"
+    lines = table.metadata["lines"]
+    assert [line["text"] for line in lines] == ["left", "right", "next", "version", "separate"]
+    assert [line["line_index"] for line in lines] == [1, 2, 3, 4, 1]
+    assert len({line["line_id"] for line in lines}) == 5
+    assert lines[0]["bbox"][0] < lines[1]["bbox"][0]
+    assert lines[1]["bbox"][3] < lines[2]["bbox"][1]
+
+
+@pytest.mark.parametrize("first,second", [
+    (_box(40, 8, "top"), _box(10, 9, "overlap")),
+    (_box(130, 8, "top"), _box(10, 18, "lower")),
+    (_box(130, 8, "\u05e9\u05dc\u05d5\u05dd"), _box(10, 10, "\u05e2\u05d5\u05dc\u05dd")),
+])
+def test_ambiguous_or_rtl_cell_words_keep_existing_order(first, second):
+    engine = Mock(side_effect=[([first, second], []), ([], []), ([], [])])
+    assert _native_table(engine).metadata["cells"][0][1] == first[1] + " " + second[1]
