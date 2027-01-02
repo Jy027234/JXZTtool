@@ -286,3 +286,79 @@ def corroborated_native_page(document, page, text, *, separate_images=False):
     except Exception as exc:
         _LOGGER.debug("Native page comparison unavailable (%s)", type(exc).__name__)
         return False
+
+
+def review_clipped_body(document, page, body, boxes, text):
+    """Exclude an isolated, fully clipped letter between native table regions.
+
+    A PDF text operation can fall outside its active clip. Require agreement
+    on the original and the retained reading and a blank glyph rectangle in
+    two renderers. Never rewrite numeric data or an ambiguous text layer.
+    """
+    if document is None or not text or not boxes:
+        return body, None
+    try:
+        import pymupdf as pdf
+        from pdfplumber.utils import extract_text
+
+        source = document[page.page_number - 1]
+        if (source.rotation or source.first_widget or source.first_annot
+                or tuple(page.bbox[:2]) != (0, 0) or page.width * page.height * 16 > 16_000_000
+                or abs(source.rect.width - page.width) > .01
+                or abs(source.rect.height - page.height) > .01
+                or len(page.chars) > 10000 or "(cid:" in text or "\ufffd" in text):
+            return body, None
+
+        def outside_tables(flags):
+            glyphs = _glyphs(source, flags)
+            if not glyphs:
+                return []
+            return [g for g in glyphs if not any(
+                l <= (g["x0"] + g["x1"]) / 2 <= r and t <= (g["top"] + g["bottom"]) / 2 <= b
+                for l, t, r, b in boxes
+            )]
+
+        flags = (pdf.TEXTFLAGS_RAWDICT | pdf.TEXT_IGNORE_ACTUALTEXT) & ~pdf.TEXT_PRESERVE_IMAGES
+        full = outside_tables(flags & ~pdf.TEXT_CLIP)
+        visible = outside_tables(flags | pdf.TEXT_CLIP)
+        before, after = _identity(full), _identity(visible)
+        removed = before - after
+        if (not after or not after < before or removed.total() != 1
+                or _compact(extract_text(full)) != _compact(text)):
+            return body, None
+        (origin, value), = removed
+        if (len(value) != 1 or not value.isalpha() or value.isnumeric() or before[origin, value] != 1
+                or _identity(outside_tables((flags | pdf.TEXT_CLIP) & ~pdf.TEXT_IGNORE_ACTUALTEXT)) != after):
+            return body, None
+        matches = [c for c in body.chars if c["text"] == value and c["upright"]
+                   and abs(c["matrix"][-2] - origin[0]) <= .1
+                   and abs(page.height - c["matrix"][-1] - origin[1]) <= .1]
+        if len(matches) != 1:
+            return body, None
+        char, = matches
+        rect = pdf.Rect(char["x0"], char["top"], char["x1"], char["bottom"])
+        if (min(rect.width, rect.height) < 2 or not source.rect.contains(rect)
+                or any(rect.intersects(box) for box in boxes)):
+            return body, None
+        filtered = body.filter(lambda obj: obj is not char)
+        retained = _compact(filtered.extract_text())
+        original = _compact(text)
+        offset = next((i for i, (a, b) in enumerate(zip(original, retained)) if a != b), len(retained))
+        if (retained != _compact(extract_text(visible)) or original[offset:offset+1] != value
+                or original[:offset] + original[offset+1:] != retained
+                or any(c.isnumeric() or c == value for c in retained[max(0, offset-1):offset+1])):
+            return body, None
+        pix = source.get_pixmap(clip=rect, dpi=288, colorspace=pdf.csRGB, alpha=False)
+        if min(pix.samples) != 255:
+            return body, None
+        image = page.to_image(resolution=288).original.convert("RGB")
+        crop = image.crop(tuple(round(v * scale) for v, scale in zip(
+            rect, (image.width / page.width, image.height / page.height) * 2
+        )))
+        if any(low != 255 for low, high in crop.getextrema()):
+            return body, None
+        return filtered, dict(status="clip_applied", bbox=list(rect), original=value,
+                              independent_render=True, source_page=page.page_number)
+    except Exception as exc:
+        _LOGGER.debug("Native body clip unavailable (%s)", type(exc).__name__)
+        return body, None

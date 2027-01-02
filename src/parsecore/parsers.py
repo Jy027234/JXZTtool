@@ -47,7 +47,7 @@ from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
 from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
-from .pdf_native_review import corroborated_native_page, native_review_document, review_native_cells
+from .pdf_native_review import corroborated_native_page, native_review_document, review_clipped_body, review_native_cells
 from .pdf_missing_lines import find_missing_lines, recover_missing_lines
 from .pdf_numeric_review import review_numeric_lines
 from .pdf_second_read import corroborate_cell, second_read_identity, second_reader
@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-table-positions-v16"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-verified-clipping-v17"
 
 
 def _pdf_ocr_cache_identity(
@@ -5414,6 +5414,7 @@ class _PageLayout:
     figure_regions: list[_FigureRegion] = _dc_field(default_factory=list)
     figure_text_breaks: dict[tuple[float, float, float, float], int] = _dc_field(default_factory=dict)
     table_breaks: tuple[int, ...] = ()
+    native_body_clip: dict[str, Any] | None = None
     column_count_hint: int = 1
     layout_reading_order_applied: bool = False
     layout_reading_order_strategy: str | None = None
@@ -6374,14 +6375,21 @@ def _extract_pdfplumber_layout(
             final_text_token_count = _estimate_token_count(text_without_tables)
 
             table_breaks = ()
+            native_body_clip = None
             if (layout_reading_order_enabled and column_count_hint == 1 and not layout_reading_order_applied
                     and tables and not figure_regions and not ocr_lines and not ocr_fallback_reason
                     and text_without_tables and not getattr(page, "rotation", 0)):
                 try:
                     body = _filter_page_excluding_bboxes(page, table_bboxes)
+                    body, clip = review_clipped_body(native_review, page, body, table_bboxes, text_without_tables)
+                    checked_text = body.extract_text() if clip else text_without_tables
                     table_breaks = native_table_breaks(
-                        text_without_tables, body.extract_text_lines(return_chars=False), table_bboxes
+                        checked_text, body.extract_text_lines(return_chars=False), table_bboxes
                     )
+                    if table_breaks and clip:
+                        native_body_clip = clip
+                        text_without_tables = checked_text
+                        final_text_token_count = _estimate_token_count(checked_text)
                 except (AttributeError, KeyError, TypeError, ValueError):
                     # Coordinate-aware extraction is optional on older PDF backends.
                     table_breaks = ()
@@ -6422,6 +6430,7 @@ def _extract_pdfplumber_layout(
                     figure_regions=figure_regions,
                     figure_text_breaks=figure_breaks,
                     table_breaks=table_breaks,
+                    native_body_clip=native_body_clip,
                     column_count_hint=column_count_hint,
                     layout_reading_order_applied=layout_reading_order_applied,
                     layout_reading_order_strategy=layout_reading_order_strategy,
@@ -6534,6 +6543,8 @@ def _attach_page_layout_metadata(metadata: dict[str, Any], page_layout: _PageLay
         metadata["ocr_region_failures"] = page_layout.ocr_region_failures
     if getattr(page_layout, "ocr_region_evidence", None):
         metadata["ocr_region_evidence"] = page_layout.ocr_region_evidence
+    if getattr(page_layout, "native_body_clip", None):
+        metadata["native_body_clip"] = page_layout.native_body_clip
     if getattr(page_layout, "native_script_verified", False):
         metadata["native_script_verified"] = True
     if getattr(page_layout, "unassigned_ocr_reviews", None):

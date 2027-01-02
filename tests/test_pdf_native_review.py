@@ -85,3 +85,44 @@ def test_layout_preserves_source_row_for_hidden_text(tmp_path):
     assert table.native_notes == [
         {"source_row_index": 1, "row_index": None, "col_index": 0, "status": "clip_applied"}
     ]
+
+
+@pytest.mark.parametrize("value,case,exclude", [
+    ("X", "clip", True), ("X", "visible", False), ("X", "dot", False),
+    ("9", "clip", False), ("XY", "clip", False), ("X", "numeric_neighbor", False),
+])
+def test_only_remove_isolated_fully_clipped_body_letter(tmp_path, value, case, exclude):
+    pdf = pytest.importorskip("pymupdf")
+    pytest.importorskip("pdfplumber")
+    from parsecore.models import BlockType, ParseRequest
+    from parsecore.parsers import PdfTextParser
+
+    path = tmp_path / "clipped-body.pdf"
+    with pdf.open() as doc:
+        page = doc.new_page(width=300, height=400)
+        page.insert_text((30, 40), "Body 5" if case == "numeric_neighbor" else "Body")
+        page.insert_text((75, 40), value)
+        if case != "visible":
+            ref = page.get_contents()[-1]
+            doc.update_stream(ref, b"q 160 260 40 40 re W n\n" + doc.xref_stream(ref) + b"\nQ")
+        if case == "dot":
+            page.draw_circle((78, 36), 1, fill=(0, 0, 0))
+        for x in (20, 120, 220):
+            page.draw_line((x, 60), (x, 140))
+        for y in (60, 100, 140):
+            page.draw_line((20, y), (220, y))
+        for x, y, cell in [(30, 80, "A"), (130, 80, "B"), (30, 120, "C"), (130, 120, "D")]:
+            page.insert_text((x, y), cell)
+        page.insert_text((30, 180), "Footer")
+        doc.save(path)
+    parser = PdfTextParser(media_types=["application/pdf"], extensions=[".pdf"],
+                           options={"post_process": {"dual_channel": True, "ocr_bad_pages": False}})
+    blocks = parser.parse(ParseRequest(doc_id="synthetic", file_path=str(path), media_type="application/pdf"))
+    body, grid, footer = [b for b in blocks if b.type != BlockType.TITLE]
+    assert grid.type == BlockType.TABLE and grid.metadata["cells"] == [["A", "B"], ["C", "D"]]
+    assert footer.content == "Footer" and "Body" in body.content
+    assert (value not in body.content) == exclude
+    assert ("native_body_clip" in body.metadata) == exclude
+    if exclude:
+        note = body.metadata["native_body_clip"]
+        assert note["original"] == value and note["source_page"] == 1 and note["independent_render"]
