@@ -384,3 +384,72 @@ def test_split_context_is_review_only_even_when_reassembled_text_matches(case):
         assert reading == ("Example synthetic row", .95, "split")
     else:
         assert not reading or len(reading) == 2
+
+
+def _geometry_page(monkeypatch, *, invisible=False):
+    pdf = pytest.importorskip("pymupdf")
+    doc = pdf.open()
+    page = doc.new_page(width=560, height=200)
+    # Keep real glyph geometry and pixels. Simulate a damaged Type3 text mapping.
+    for baseline in (80, 96):
+        page.insert_text((110, baseline), "Simple printed example with a long missing row of words",
+                         fontsize=12, render_mode=3 if invisible else 0)
+    monkeypatch.setattr(pdf.Page, "get_fonts", lambda self: [(1, "", "Type3")])
+    return doc, SimpleNamespace(page_number=1, width=560, height=200)
+
+
+def test_trace_recovers_coverage_of_adjacent_missing_rows_and_skips_existing_boxes(monkeypatch):
+    from parsecore.pdf_missing_lines import find_unread_rows
+
+    doc, page = _geometry_page(monkeypatch)
+    lines = [{"bbox": (30, 62, 42, 81)}, {"bbox": (100, 110, 490, 123)}]
+    with doc:
+        upper, lower = find_unread_rows(doc, page, lines, [], [])
+        assert all(row["region_reason"] == "missed_ocr_line" for row in [upper, lower])
+        assert upper["bbox"][3] < lower["bbox"][1]
+        assert find_unread_rows(doc, page, lines, [upper], []) == [lower]
+        assert not find_unread_rows(doc, page, lines + [upper], [], [lower["bbox"]])
+        assert not find_unread_rows(doc, page, lines, [], [(0, 40, 560, 101)])
+        assert not find_unread_rows(None, page, lines, [], [])
+
+
+def test_trace_requires_two_visible_bands_at_the_same_position(monkeypatch):
+    from parsecore.pdf_missing_lines import find_unread_rows
+
+    lines = [{"bbox": (30, 15, 400, 22)}]
+    with monkeypatch.context() as invisible:
+        doc, page = _geometry_page(invisible, invisible=True)
+        with doc:
+            assert not find_unread_rows(doc, page, lines, [], [])
+    doc, page = _geometry_page(monkeypatch)
+    with doc:
+        monkeypatch.setattr(pdf_missing_lines, "_trace_ink",
+                            lambda source, xs, y, h, dpi: (100, y-10, 430 if dpi == 144 else 446, y))
+        assert not find_unread_rows(doc, page, lines, [], [])
+
+
+@pytest.mark.parametrize("case,detail", [
+    ("agree", "context_unconfirmed"), ("numeric", "numeric_unverified"),
+    ("conflict", "crop_conflict"), ("low", "secondary_unconfirmed"), ("error", None),
+])
+def test_extra_row_crops_never_resolve_an_alert_by_themselves(monkeypatch, case, detail):
+    from parsecore.pdf_missing_lines import find_unread_rows, read_trace_candidate
+
+    doc, page = _geometry_page(monkeypatch)
+    text = "A second long line in this example" + (" 201" if case == "numeric" else "")
+    def recognize(images):
+        assert len(images) == 2 and images[1].shape[1] > images[0].shape[1]
+        if case == "error":
+            raise ValueError
+        return [(text, .98), (text, .99)]
+
+    def primary(images):
+        return [(text, .98), (text + ("s" if case == "conflict" else ""), .7 if case == "low" else .98)], 0
+
+    with doc:
+        issue = find_unread_rows(doc, page, [{"bbox": (20, 20, 100, 30)}], [], [])[0]
+        read_trace_candidate(doc[0], issue, SimpleNamespace(text_recognizer=primary),
+                             SimpleNamespace(recognize=recognize), .5)
+        assert issue["reason"] == "unrecovered_text"
+        assert issue.get("line_detail") == detail
+        assert issue.get("candidate") == (text if detail else None)

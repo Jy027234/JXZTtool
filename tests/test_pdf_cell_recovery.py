@@ -139,3 +139,93 @@ def test_frame_requires_both_renders_vector_lines_and_a_matching_image_seam():
         assert bool(table.visual_blanks) == (variant == "frame"), variant
         if table.visual_blanks:
             assert table.visual_blanks[0]["blank_basis"] == "seamed_vector_frame"
+
+
+def _numeric_fragments():
+    from types import SimpleNamespace
+
+    import pytest
+
+    pdf = pytest.importorskip("pymupdf")
+    doc = pdf.open()
+    page = doc.new_page(width=140, height=80)
+    page.insert_text((20, 40), "831.85", fontname="cour", fontsize=15)
+    layout = SimpleNamespace(page_number=1, width=140, height=80, bbox=(0, 0, 140, 80))
+    lines = [
+        dict(line_id="left", bbox=(29, 25, 56, 45), text="31.", confidence=.84),
+        dict(line_id="right", bbox=(47, 26, 74, 45), text=".85", confidence=.87),
+    ]
+    note = dict(bbox=(10, 18, 90, 50), row_index=0, col_index=0, status="numeric_order_changed",
+                reason="ocr_cell_word_order", original=".85 31.", candidate="31. .85")
+    return doc, layout, note, lines
+
+
+def test_cell_leading_digit_needs_repeated_painted_glyph_and_keeps_review():
+    from copy import deepcopy
+
+    from parsecore.pdf_cell_recovery import corroborate_numeric_order
+    from parsecore.recognition_review import recognition_items
+
+    doc, layout, note, lines = _numeric_fragments()
+    fragments = deepcopy(lines)
+    reader = Mock()
+    reader.recognize.return_value = [("831.85", q) for q in (.97, .96, .99)]
+    with doc:
+        value = corroborate_numeric_order(doc, layout, note, lines, reader, .5)
+    assert value == note["candidate"] == "831.85"
+    assert note["ordered_reading"] == "31. .85"
+    assert note["original"] == ".85 31."
+    assert note["primary_fragments"] == fragments
+    assert note["cell_evidence"] == "secondary_glyph_aligned"
+    line, = lines
+    assert line["text"] == value and line["confidence"] == .96
+    assert line["line_index"] == line["paragraph_index"] == line["paragraph_line_index"] == 1
+    assert line["bbox"][0] < fragments[0]["bbox"][0]
+    block = Block("t", "s", BlockType.TABLE, value, {"page": 1, "ocr_unresolved_cells": [note]})
+    item, = recognition_items([block])
+    assert item["cell_detail"] == "numeric_order_changed"
+    assert not {"candidate", "ordered_reading", "original", "primary_fragments"}.intersection(item)
+    assert validate_run(blocks=[block], required_artifacts=()).status.value == "needs_review"
+
+
+def test_cell_leading_digit_does_not_change_ambiguous_reads_or_locations():
+    from copy import deepcopy
+
+    from parsecore.pdf_cell_recovery import corroborate_numeric_order
+
+    for case in ("glyph", "punctuation", "low", "missing", "disagree", "threshold", "overlay",
+                 "alpha", "multiline", "already_covered", "unavailable", "different_digit"):
+        doc, layout, note, lines = _numeric_fragments()
+        reader = Mock()
+        reads = [("831.85", .98)] * 3
+        threshold = .5
+        if case == "glyph":
+            reads = [("731.85", .99)] * 3
+        elif case == "punctuation":
+            reads = [("831,85", .99)] * 3
+        elif case == "low":
+            reads[-1] = ("831.85", .94)
+        elif case == "missing":
+            reads.pop()
+        elif case == "disagree":
+            reads[-1] = ("931.85", .99)
+        elif case == "threshold":
+            threshold = .99
+        elif case == "overlay":
+            doc[0].draw_line((19, 37), (30, 37))
+        elif case == "alpha":
+            lines[0]["text"] = "A1."
+        elif case == "multiline":
+            lines[0]["bbox"] = (29, 19, 56, 30)
+        elif case == "already_covered":
+            lines[0]["bbox"] = (20, 25, 56, 45)
+        elif case == "unavailable":
+            reader.recognize.side_effect = RuntimeError
+        elif case == "different_digit":
+            lines[1]["text"] = ".84"
+        reader.recognize.return_value = reads
+        note["candidate"] = " ".join(line["text"] for line in lines)
+        before = deepcopy((note, lines))
+        with doc:
+            value = corroborate_numeric_order(doc, layout, note, lines, reader, threshold)
+        assert value == before[0]["candidate"] and (note, lines) == before, case

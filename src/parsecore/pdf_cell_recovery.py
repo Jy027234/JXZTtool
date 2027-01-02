@@ -256,3 +256,104 @@ def _seamed_frame(source, box, profiles, drawings, glyphs):
                        for edge in ((i.x0, i.x1) if x_edge else (i.y0, i.y1))):
                 return False
     return saw_seam
+
+
+def _numeric_span(source, box, pdf):
+    """Find a single horizontal painted run. Ignore unreliable Unicode on CID fonts."""
+    if (not source.rect.contains(box) or source.first_widget or source.first_annot
+            or not 6 <= box.height <= 60 or not box.height <= box.width <= 480):
+        return None
+    # Table rules may cross the edges. No image or other paint inside.
+    interior = box + (2, 2, -2, -2)
+    if any(kind != "fill-text" and interior.intersects(bounds)
+           for kind, bounds in source.get_bboxlog()):
+        return None
+    run = None
+    for span in source.get_texttrace():
+        chars = [ch for ch in span["chars"] if pdf.Point(ch[2]) in box]
+        if not chars:
+            continue
+        if (run or span["dir"] != (1, 0) or span["type"] != 0 or span["opacity"] != 1
+                or span["color"] in ((1,), (1, 1, 1), 1)
+                or any(gid <= 0 or abs(origin[1] - chars[0][2][1]) > .2
+                       or bounds[0] < box.x0 or bounds[2] > box.x1
+                       for _, gid, origin, bounds in chars)
+                or any(a[2][0] >= b[2][0] for a, b in zip(chars, chars[1:]))):
+            return None
+        run = chars
+    return run
+
+
+def _aligned_prefix(chars, text, records):
+    """Require every primary fragment to match its exact slice, including punctuation."""
+    if (len(chars) != len(text) or not text.isascii() or not text.isprintable()
+            or not text[0].isdigit() or any(c.isalpha() for c in text)):
+        return False
+    by_glyph, by_char = {}, {}
+    coverage = [0] * len(chars)
+    # Font bounding boxes can overlap. Use the advances on this baseline.
+    edges = [origin[0] for _, _, origin, _ in chars] + [chars[-1][3][2]]
+    centers = [(left + right) / 2 for left, right in zip(edges, edges[1:])]
+    for (_, gid, _, _), c in zip(chars, text):
+        if by_glyph.setdefault(gid, c) != c or by_char.setdefault(c, gid) != gid:
+            return False
+    for record in records:
+        left, top, right, bottom = record["bbox"]
+        indices = [i for i, x in enumerate(centers) if left <= x < right]
+        if (not top <= chars[0][2][1] < bottom
+                or "".join(text[i] for i in indices).strip() != record["text"]):
+            return False
+        for i in indices:
+            coverage[i] += 1
+    # Only the leading digit may be absent. A shared punctuation glyph at
+    # two fragment boundaries must be represented just once in the new run.
+    return (coverage[0] == 0 and text[0] in text[1:]
+            and all(n == 1 or (n == 2 and not c.isdigit())
+                    for c, n in zip(text[1:], coverage[1:])))
+
+
+def corroborate_numeric_order(document, page, note, records, secondary, threshold):
+    """Recover a missed leading digit only with independent glyph-aligned reads.
+
+    Keep the numeric-order review open and preserve both previous readings.
+    Incomplete evidence must never change the primary text or its locations.
+    """
+    previous = note["candidate"]
+    if (document is None or secondary is None or note.get("status") != "numeric_order_changed"
+            or len(records) < 2 or not previous.isascii() or any(c.isalpha() for c in previous)
+            or any(not any(c.isdigit() for c in line["text"]) for line in records)
+            or previous != " ".join(line["text"] for line in records)):
+        return previous
+    try:
+        import numpy as np
+        import pymupdf as pdf
+
+        source = document[page.page_number - 1]
+        if (source.rotation or tuple(page.bbox[:2]) != (0, 0)
+                or abs(source.rect.width - page.width) > .01
+                or abs(source.rect.height - page.height) > .01):
+            return previous
+        box = pdf.Rect(note["bbox"])
+        chars = _numeric_span(source, box, pdf)
+        if not chars:
+            return previous
+        clip = (pdf.Rect(chars[0][3]) | pdf.Rect(chars[-1][3])) & box
+        images = [np.asarray(source.get_pixmap(clip=clip, dpi=dpi, alpha=False,
+                                              colorspace=pdf.csRGB).pil_image())
+                  for dpi in (216, 288, 360)]
+        reads = secondary.recognize(images)
+        if len(reads) != len(images):
+            return previous
+        text = reads[0][0]
+        if (not all(t == text and max(.95, threshold) <= score <= 1 for t, score in reads)
+                or not _aligned_prefix(chars, text, records)):
+            return previous
+        merged = dict(records[0], line_id="ocr-cell-consensus", line_index=1,
+                      paragraph_index=1, paragraph_line_index=1, text=text, bbox=tuple(clip),
+                      confidence=round(float(min(score for _, score in reads)), 4))
+    except Exception:
+        return previous
+    note.update(candidate=text, ordered_reading=previous, primary_fragments=list(records),
+                cell_evidence="secondary_glyph_aligned")
+    records[:] = [merged]
+    return text

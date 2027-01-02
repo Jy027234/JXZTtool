@@ -1,8 +1,11 @@
 """Detect an unaccounted-for text row between OCR lines on CID fallback pages."""
 
+import logging
 from math import ceil, floor
 
 from .pdf_region_review import _overlaps, _reading
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _line_band(image, gap, line_height, sx, sy):
@@ -490,3 +493,133 @@ def recover_missing_lines(page, missed, lines, engine, threshold, *, table_bboxe
             pending.pop()
     missed[:] = pending
     return evidence, recovered
+
+
+def _trace_rows(source):
+    """Locate horizontal glyph runs by their drawing origins, ignoring the text mapping."""
+    groups = {}
+    for span in source.get_texttrace():
+        size = span["size"]
+        if (span["type"] != 0 or span["dir"] != (1, 0) or span["opacity"] != 1
+                or not 5 <= size <= 30):
+            continue
+        for _, _, (x, y), _ in span["chars"]:
+            groups.setdefault((round(y, 1), round(size, 1)), set()).add(x)
+    for (y, h), xs in sorted(groups.items()):
+        run = []
+        for x in sorted(xs):
+            if run and x - run[-1] > 1.5 * h:
+                if len(run) >= 24:
+                    yield run, y, h
+                run = []
+            run.append(x)
+        if len(run) >= 24:
+            yield run, y, h
+
+
+def _trace_ink(source, run, y, h, dpi):
+    """Find one isolated text-like band of visible ink at a proposed baseline."""
+    import numpy as np
+    import pymupdf as pdf
+
+    scale = dpi / 72
+    rect = pdf.Rect(run[0] - .4*h, y - 1.2*h, run[-1] + h, y + .5*h)
+    if not source.rect.contains(rect):
+        return None
+    pix = source.get_pixmap(clip=rect, dpi=dpi, colorspace=pdf.csGRAY)
+    ink = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width) < 160
+    rows = ink.any(axis=1)
+    start = stop = round((y - .35*h) * scale) - pix.y
+    while start and rows[start]:
+        start -= 1
+    while stop < pix.height and rows[stop]:
+        stop += 1
+    if not start or stop == pix.height or not .45*h*scale <= stop-start-1 <= 1.1*h*scale:
+        return None
+    band = ink[start+1:stop]
+    cols = np.flatnonzero(band.any(axis=0))
+    left, right = int(cols[0]), int(cols[-1]) + 1
+    if (left < 2 or right > pix.width-2 or (np.diff(cols) > 1).sum() < 12
+            or np.diff(cols).max() > 1.5*h*scale
+            or not .08 <= band[:, left:right].mean() <= .5
+            or abs((pix.x+left)/scale - run[0]) > .5*h
+            or (pix.x+right)/scale < run[-1] - .5*h):
+        return None
+    return ((pix.x+left-2)/scale, (pix.y+start+1)/scale,
+            (pix.x+right+2)/scale, (pix.y+stop)/scale)
+
+
+def find_unread_rows(document, page, lines, failures, table_bboxes):
+    """Check missing Type3 rows even when neighbours are indented or also missing."""
+    if document is None or not lines:
+        return []
+    width, height = page.width, page.height
+    bounds = (0, 0, width, height)
+    if (not 0 < width <= 1440 or not 0 < height <= 1440 or width * height > 900_000
+            or any(tuple(getattr(page, k, None) or bounds) != bounds for k in ("bbox", "cropbox", "mediabox"))):
+        return []
+    pending = []
+    try:
+        source = document[page.page_number - 1]
+        if (source.rotation or source.first_widget or source.first_annot
+                or abs(source.rect.width - page.width) > .01
+                or abs(source.rect.height - page.height) > .01
+                or not any(font[2] == "Type3" for font in source.get_fonts())):
+            return []
+        covered = [*table_bboxes, *(row["bbox"] for row in lines),
+                   *(item["bbox"] for item in failures if item.get("bbox")),
+                   *(image["bbox"] for image in source.get_image_info())]
+        for run, y, h in _trace_rows(source):
+            core = (run[0], y-.6*h, run[-1], y)
+            if run[-1]-run[0] < 12*h or any(_overlaps(core, b) for b in covered):
+                continue
+            a = _trace_ink(source, run, y, h, 144)
+            if not a:
+                continue
+            b = _trace_ink(source, run, y, h, 216)
+            if not b or any(abs(v-w) > 1 for v, w in zip(a, b)):
+                continue
+            if any(_overlaps(a, other) or _overlaps(b, other) for other in covered):
+                continue
+            pending.append(dict(bbox=a, reason="unrecovered_text", region_reason="missed_ocr_line",
+                                detection_method="glyph_run_and_visible_ink"))
+            covered.append(a)
+    except Exception as exc:
+        _LOGGER.debug("Glyph coverage check unavailable (%s)", type(exc).__name__)
+    return pending
+
+
+def read_trace_candidate(source, issue, engine, secondary, threshold):
+    """Two tight crops can propose a reading. Context must still verify any insertion."""
+    import numpy as np
+    import pymupdf as pdf
+
+    if secondary is None:
+        return
+    box = pdf.Rect(issue["bbox"])
+    if box.width > 512 or box.height > 45 or box.width > 60*box.height:
+        return
+    try:
+        crops = []
+        for dpi in (216, 288):
+            pix = source.get_pixmap(clip=box, dpi=dpi, colorspace=pdf.csRGB, alpha=False)
+            crops.append(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3).copy())
+        alt = secondary.recognize([im.copy() for im in crops])
+        if len(alt) != 2 or not all(max(.95, threshold) <= score <= 1 for _, score in alt):
+            return
+        text = alt[0][0].strip()
+        if alt[1][0].strip() != text or sum(c.isalnum() for c in text) < 16:
+            return
+        issue.update(candidate=text, candidate_dpi=[216, 288], candidate_method="trace_crop",
+                     confidence=float(min(score for _, score in alt)), line_detail="secondary_unconfirmed",
+                     numeric_candidate=any(c.isnumeric() for c in text))
+        primary, _ = engine.text_recognizer(crops)
+        if len(primary) != 2:
+            return
+        if any(t.strip() != text for t, _ in primary):
+            issue["line_detail"] = "crop_conflict"
+        elif all(max(.90, threshold) <= score <= 1 for _, score in primary):
+            issue["confidence"] = min(issue["confidence"], float(min(score for _, score in primary)))
+            issue["line_detail"] = "numeric_unverified" if issue["numeric_candidate"] else "context_unconfirmed"
+    except Exception as exc:
+        _LOGGER.debug("Glyph row reading unavailable (%s)", type(exc).__name__)

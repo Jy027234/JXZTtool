@@ -40,6 +40,7 @@ def _review_hints(item, evidence):
             item["cell_detail"] = evidence["status"]
         if evidence.get("cell_evidence") in (
             "exact", "conflict", "secondary_conflict", "secondary_only", "unconfirmed", "unavailable",
+            "secondary_glyph_aligned",
         ):
             item["cell_evidence"] = evidence["cell_evidence"]
     if item["code"] == "ocr_numeric_conflict":
@@ -58,6 +59,8 @@ def _review_hints(item, evidence):
         if type(index) is int and isinstance(text, str) and 0 <= index < len(text):
             item["numeric_character_index"] = index
     if item.get("region_reason") == "missed_ocr_line":
+        if evidence.get("detection_method") == "glyph_run_and_visible_ink":
+            item["detection_method"] = "glyph_run_and_visible_ink"
         if evidence.get("line_detail") in (
             "context_conflict", "crop_conflict", "numeric_unverified", "image_overlap",
             "context_unconfirmed", "unverified_render", "duplicate_text", "non_prose",

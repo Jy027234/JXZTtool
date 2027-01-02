@@ -46,9 +46,9 @@ from .pdf_page_order import build_page_content_sequence as _build_page_content_s
 from .pdf_page_evidence import extract_pdf_pages
 from .pdf_body_recovery import has_offpage_cid_lines
 from .pdf_region_review import review_displaced_regions
-from .pdf_cell_recovery import inspect_cell, verify_visual_blanks
+from .pdf_cell_recovery import corroborate_numeric_order, inspect_cell, verify_visual_blanks
 from .pdf_native_review import corroborated_native_page, native_review_document, review_clipped_body, review_native_cells
-from .pdf_missing_lines import find_missing_lines, recover_missing_lines
+from .pdf_missing_lines import find_missing_lines, find_unread_rows, read_trace_candidate, recover_missing_lines
 from .pdf_numeric_review import review_numeric_lines
 from .pdf_second_read import corroborate_cell, second_read_identity, second_reader
 from .pdf_ocr_conflicts import group_fragment_evidence, mark_body_conflicts
@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-cell-number-review-v19"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-glyph-coverage-v20"
 
 
 def _pdf_ocr_cache_identity(
@@ -1773,6 +1773,7 @@ class PdfTextParser(ParserAdapter):
 
     def _recover_pdf_table_cells(
         self, page: Any, table: _PdfTable, boxes: list[Any], page_number: int, table_index: int,
+        document: Any = None,
     ) -> None:
         """Replace broken text only inside its own native cell, retaining empty slots."""
         targets = []
@@ -1858,6 +1859,11 @@ class PdfTextParser(ParserAdapter):
                     "status": "numeric_order_changed", "reason": "ocr_cell_word_order",
                     "original": timings.cell_original_reading, "candidate": text,
                 })
+                if isinstance(engine, RapidOcrEngineAdapter):
+                    table.cells[row][col] = corroborate_numeric_order(
+                        document, page, table.unresolved_cells[-1], records, second_reader(engine),
+                        self._ocr_confidence_threshold,
+                    )
             for line in records:
                 table.ocr_lines.append(dict(
                     line, page_number=page_number, row_index=row, col_index=col,
@@ -1879,20 +1885,39 @@ class PdfTextParser(ParserAdapter):
         text = _apply_verified_numbers(text, timings.ocr_lines)
         failures = timings.ocr_region_failures
         missed = [v for v in failures if v.get("region_reason") == "missed_ocr_line"]
-        if not missed:
-            timings.total_elapsed_s += time.monotonic() - started
-            return text
-        evidence, recovered = recover_missing_lines(
-            page, missed, timings.ocr_lines, engine, self._ocr_confidence_threshold,
-            table_bboxes=table_bboxes, document=document, secondary=secondary,
-        )
-        timings.total_elapsed_s += time.monotonic() - started
-        if recovered:
+
+        def reconcile(issues):
+            nonlocal text
+            if not issues:
+                return
+            pending = list(issues)
+            evidence, recovered = recover_missing_lines(
+                page, pending, timings.ocr_lines, engine, self._ocr_confidence_threshold,
+                table_bboxes=table_bboxes, document=document, secondary=secondary,
+            )
+            if not recovered:
+                return
             result = _insert_gap_lines(text, timings.ocr_lines, recovered)
-            if result is not None:
-                text, timings.ocr_lines = result
-                timings.ocr_region_evidence.extend(evidence)
-                failures[:] = [v for v in failures if v.get("region_reason") != "missed_ocr_line"] + missed
+            if result is None:
+                return
+            text, timings.ocr_lines = result
+            timings.ocr_region_evidence.extend(evidence)
+            failures[:] = [v for v in failures if v not in issues or v in pending]
+
+        reconcile(missed)
+        extra = find_unread_rows(document, page, timings.ocr_lines, failures, table_bboxes)
+        failures.extend(extra)
+        # Keep dense or ambiguous regions visible even beyond the re-read budget.
+        for issue in extra[:4]:
+            read_trace_candidate(document[page.page_number - 1], issue, engine, secondary,
+                                 self._ocr_confidence_threshold)
+        candidates = [v for v in extra if v.get("line_detail") == "context_unconfirmed"]
+        for issue in candidates[:2]:
+            issue.pop("line_detail")
+            reconcile([issue])
+            if issue in failures:
+                issue.setdefault("line_detail", "context_unconfirmed")
+        timings.total_elapsed_s += time.monotonic() - started
         return text
 
     def _preserve_native_script(self, document, page, text, table_bboxes=(), *, separate_images=False):
@@ -5986,7 +6011,7 @@ def _extract_pdfplumber_layout(
     ] | None = None,
     review_body_fn: Callable[..., str] | None = None,
     preserve_native_fn: Callable[..., bool] | None = None,
-    ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int], None] | None = None,
+    ocr_table_fn: Callable[[Any, _PdfTable, list[Any], int, int, Any], None] | None = None,
     ocr_cache: "PageOcrCache | None" = None,
     ocr_cache_fast_path: bool = True,
     ocr_cache_identity: tuple[str, str] | None = None,
@@ -6164,7 +6189,7 @@ def _extract_pdfplumber_layout(
                             for note in native_notes
                         ]
                     if aligned and ocr_table_fn is not None:
-                        ocr_table_fn(page, result, [boxes[i] for i in kept], index, len(tables) + 1)
+                        ocr_table_fn(page, result, [boxes[i] for i in kept], index, len(tables) + 1, native_review)
                         verify_visual_blanks(native_review, page, result)
                     tables.append(result)
                     table_bboxes.append(bbox)  # type: ignore[arg-type]
