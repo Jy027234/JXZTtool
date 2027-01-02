@@ -204,3 +204,29 @@ def test_native_cell_words_follow_rows_before_assigning_line_ids():
 def test_ambiguous_or_rtl_cell_words_keep_existing_order(first, second):
     engine = Mock(side_effect=[([first, second], []), ([], []), ([], [])])
     assert _native_table(engine).metadata["cells"][0][1] == first[1] + " " + second[1]
+
+@pytest.mark.parametrize("left,right,changed", [
+    ("A17", "B21", True), ("1", "11", True), ("Part", "21", False), ("A7", "B7", False),
+])
+def test_cell_number_sequence_changes_require_review_without_leaking_values(left, right, changed):
+    from parsecore.recognition_review import recognition_items
+
+    engine = Mock(side_effect=[
+        ([_box(140, 8, right), _box(10, 10, left)], []),
+        ([_box(10, 10, "Next")], []), ([_box(10, 10, "Last")], []),
+    ])
+    table = _native_table(engine)
+    assert table.metadata["cells"][0][1] == f"{left} {right}"
+    items = recognition_items([table])
+    if not changed:
+        assert not items
+        return
+    note, = table.metadata["ocr_unresolved_cells"]
+    assert note["original"] == f"{right} {left}"
+    assert note["candidate"] == f"{left} {right}"
+    item, = items
+    assert item["code"] == "ocr_unresolved_cell"
+    assert item["cell_detail"] == "numeric_order_changed"
+    assert (item["row_index"], item["col_index"]) == (0, 1)
+    assert tuple(item["bbox"]) == (150, 100, 325, 150)
+    assert "candidate" not in item and "original" not in item

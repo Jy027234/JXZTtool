@@ -35,7 +35,7 @@ def _review_hints(item, evidence):
         if evidence.get("status") in (
             "candidate", "insufficient_confidence", "conflict", "edge_or_rule", "complex_ink", "ink_present",
             "possible_grid_rule", "cell_recheck_failed", "secondary_render_failed", "secondary_render_unavailable",
-            "insufficient_resolution",
+            "insufficient_resolution", "numeric_order_changed",
         ):
             item["cell_detail"] = evidence["status"]
         if evidence.get("cell_evidence") in (

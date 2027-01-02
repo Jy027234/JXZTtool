@@ -74,7 +74,7 @@ _DEFAULT_OCR_PROVIDER_SETTINGS = OcrProviderSettings(
 
 _LOGGER = logging.getLogger(__name__)
 
-_PDF_OCR_OUTPUT_VERSION = "2027-01-cell-reading-order-v18"
+_PDF_OCR_OUTPUT_VERSION = "2027-01-cell-number-review-v19"
 
 
 def _pdf_ocr_cache_identity(
@@ -1803,6 +1803,7 @@ class PdfTextParser(ParserAdapter):
         render_attempted = False
         for row, col, box in targets:
             records = []
+            timings = _OcrStageTimings()
             reason = error
             left, y0, right, y1 = box
             if image is not None and x0 <= left < right <= x1 and top <= y0 < y1 <= bottom:
@@ -1810,7 +1811,6 @@ class PdfTextParser(ParserAdapter):
                 pixels = (round((left - x0) * sx), round((y0 - top) * sy),
                           round((right - x0) * sx), round((y1 - top) * sy))
                 if pixels[2] > pixels[0] and pixels[3] > pixels[1]:
-                    timings = _OcrStageTimings()
                     _, reason = _ocr_stage_lines_from_image(
                         image.crop(pixels), page=page, engine=engine,
                         confidence_threshold=self._ocr_confidence_threshold, column_count_hint=1,
@@ -1852,6 +1852,12 @@ class PdfTextParser(ParserAdapter):
                     table.unresolved_cells.append(evidence)
                 continue
             table.cells[row][col] = text
+            if timings.cell_original_reading is not None:
+                table.unresolved_cells.append({
+                    "row_index": row, "col_index": col, "bbox": box,
+                    "status": "numeric_order_changed", "reason": "ocr_cell_word_order",
+                    "original": timings.cell_original_reading, "candidate": text,
+                })
             for line in records:
                 table.ocr_lines.append(dict(
                     line, page_number=page_number, row_index=row, col_index=col,
@@ -5471,6 +5477,7 @@ class _OcrStageTimings:
     #: was nothing to enhance).  The caller uses this to keep a merged page's text
     #: out of the page OCR cache.
     regions_enhanced: int = 0
+    cell_original_reading: str | None = None
     verified_native_lines: list[_PageTextLine] | None = None
     ocr_region_failures: list[dict[str, Any]] = _dc_field(default_factory=list)
     ocr_region_evidence: list[dict[str, Any]] = _dc_field(default_factory=list)
@@ -7007,7 +7014,13 @@ def _ocr_stage_lines_from_image(
         page_width=float(rendered.width),
     )
     if table_cell:
-        lines = _order_cell_words(lines)
+        ordered = _order_cell_words(lines)
+        if ordered != lines:
+            original = " ".join(word.text for word in lines)
+            reordered = " ".join(word.text for word in ordered)
+            if re.findall(r"\d+", original) != re.findall(r"\d+", reordered):
+                timings.cell_original_reading = original
+        lines = ordered
     line_groups = _group_ocr_line_groups(
         lines,
         merge_line_gap_ratio=merge_line_gap_ratio,
